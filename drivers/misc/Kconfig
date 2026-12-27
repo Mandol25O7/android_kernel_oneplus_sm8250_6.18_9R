@@ -692,6 +692,15 @@ config OPLUS_FEATURE_HANS
 	  Provides the oplus_hans Generic Netlink family (v1) along with
 	  binder, signal, and netfilter hooks for the ColorOS hans daemon.
 
+config OPLUS_SCHED_ASSIST
+	bool "OPLUS scheduler assist scene interface"
+	depends on PROC_FS
+	help
+	  Track launch, animation and other scene hints from the OPLUS
+	  performance service in /proc/oplus_scheduler/sched_assist/.
+	  Trace the changes for correlation with system activity. This
+	  interface does not change CPU selection or task priority.
+
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"
 source "drivers/misc/cb710/Kconfig"
