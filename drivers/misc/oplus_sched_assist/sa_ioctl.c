@@ -17,12 +17,6 @@
 #define OPLUS_SA_UX_READ	_IOR(OPLUS_SA_UX_MAGIC, 0, s32[2])
 #define OPLUS_SA_UX_WRITE	_IOW(OPLUS_SA_UX_MAGIC, 1, s32[3])
 
-#define OPLUS_SA_ROOT_UID	0
-#define OPLUS_SA_SYSTEM_UID	1000
-#define OPLUS_SA_FIRST_APP_UID	10000
-#define OPLUS_SA_LAST_APP_UID	19999
-#define OPLUS_SA_PER_USER_RANGE	100000
-
 static bool sa_ux_app_node __ro_after_init = true;
 static bool sa_ux_system_node __ro_after_init;
 
@@ -36,20 +30,13 @@ static_assert(OPLUS_SA_UX_WRITE == 0x400c2701);
 static long sa_ux_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	const bool *app = pde_data(file_inode(file));
-	uid_t uid = __kuid_val(current_euid());
-	uid_t appid = uid % OPLUS_SA_PER_USER_RANGE;
 	struct task_struct *task;
 	s32 params[3] = {};
 	long ret;
 
 	/* A passed descriptor must not confer the opener's authority. */
-	if (*app) {
-		if (appid != OPLUS_SA_SYSTEM_UID &&
-		    (appid < OPLUS_SA_FIRST_APP_UID || appid > OPLUS_SA_LAST_APP_UID))
-			return -EPERM;
-	} else if (uid != OPLUS_SA_ROOT_UID && uid != OPLUS_SA_SYSTEM_UID) {
+	if (*app ? !sa_app_caller() : !sa_system_caller())
 		return -EPERM;
-	}
 
 	if (cmd != OPLUS_SA_UX_READ && cmd != OPLUS_SA_UX_WRITE)
 		return -ENOTTY;
@@ -106,7 +93,7 @@ int __init sa_ux_proc_init(struct proc_dir_entry *parent)
 			       &sa_ux_system_node);
 	if (!sys)
 		return -ENOMEM;
-	proc_set_user(sys, GLOBAL_ROOT_UID, KGIDT_INIT(OPLUS_SA_SYSTEM_UID));
+	proc_set_user(sys, GLOBAL_ROOT_UID, KGIDT_INIT(1000));
 
 	/*
 	 * Android clients open this ioctl-only node O_RDWR under distinct

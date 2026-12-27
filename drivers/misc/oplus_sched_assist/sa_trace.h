@@ -66,6 +66,28 @@ TRACE_EVENT(oplus_sa_ux,
 		  __entry->value, __entry->result)
 );
 
+TRACE_EVENT(oplus_sa_marker,
+	TP_PROTO(const char *op, pid_t target, u32 value, int result),
+	TP_ARGS(op, target, value, result),
+
+	TP_STRUCT__entry(
+		__string(op, op)
+		__field(pid_t, target)
+		__field(u32, value)
+		__field(int, result)
+	),
+
+	TP_fast_assign(
+		__assign_str(op);
+		__entry->target = target;
+		__entry->value = value;
+		__entry->result = result;
+	),
+
+	TP_printk("op=%s target=%d value=%u result=%d", __get_str(op),
+		  __entry->target, __entry->value, __entry->result)
+);
+
 #endif /* _TRACE_OPLUS_SCHED_ASSIST_H */
 
 #undef TRACE_INCLUDE_PATH

@@ -21,13 +21,6 @@
 static DEFINE_MUTEX(scene_lock);
 static u32 current_scene;
 
-/* A writable file descriptor can be passed to a less privileged task. */
-static bool sa_scene_write_allowed(void)
-{
-	return uid_eq(current_euid(), GLOBAL_ROOT_UID) ||
-	       uid_eq(current_euid(), KUIDT_INIT(1000));
-}
-
 static int sa_scene_show(struct seq_file *m, void *v)
 {
 	u32 scene;
@@ -52,7 +45,7 @@ static ssize_t sa_scene_write(struct file *file, const char __user *ubuf,
 	u32 input = 0, old_scene;
 	int ret;
 
-	if (!sa_scene_write_allowed())
+	if (!sa_system_caller())
 		ret = -EPERM;
 	else if (!count || count > sizeof(buf))
 		ret = -EINVAL;
@@ -102,11 +95,14 @@ static int __init sa_scene_init(void)
 	proc_set_user(scene_node, GLOBAL_ROOT_UID, KGIDT_INIT(1000));
 	ret = sa_ux_proc_init(sa_dir);
 	if (!ret)
+		ret = sa_im_proc_init(sa_dir);
+	if (!ret)
+		ret = sa_impt_proc_init(sa_dir);
+	if (!ret)
 		return 0;
 
-	proc_remove(scene_node);
 err_remove_dir:
-	remove_proc_entry(OPLUS_SA_PROC_DIR, sa_root);
+	proc_remove(sa_dir);
 err_remove_root:
 	remove_proc_entry(OPLUS_SA_PROC_ROOT, NULL);
 	return ret;

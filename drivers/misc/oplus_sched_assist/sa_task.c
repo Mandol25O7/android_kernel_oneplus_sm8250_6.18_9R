@@ -1,27 +1,39 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include <linux/cred.h>
 #include <linux/sched/task.h>
 #include <linux/sched/signal.h>
 
 #include "sa_task.h"
+#include "sa_im.h"
 #include "sa_ux.h"
 
-/*
- * Reserve the final two task OEM words for the UX mask and its exec ID.
- * dup_task_struct() clears this array. No pointer, PID lookup table or
- * callback survives the task. Never use the mask without checking its ID.
- */
+/* Check every operation, including those on inherited descriptors. */
+bool sa_system_caller(void)
+{
+	return uid_eq(current_euid(), GLOBAL_ROOT_UID) ||
+	       uid_eq(current_euid(), KUIDT_INIT(1000));
+}
+
+bool sa_app_caller(void)
+{
+	uid_t appid = __kuid_val(current_euid()) % 100000;
+
+	return appid == 1000 || (appid >= 10000 && appid <= 19999);
+}
+
+/* dup_task_struct() clears the OEM words. Both masks share one exec ID. */
 enum {
+	SA_IM_STATE = 3,
 	SA_UX_STATE = 4,
-	SA_UX_EXEC_ID = 5,
+	SA_EXEC_ID = 5,
 };
 
-static_assert(ARRAY_SIZE(((struct task_struct *)0)->android_oem_data1) > SA_UX_EXEC_ID);
+static_assert(ARRAY_SIZE(((struct task_struct *)0)->android_oem_data1) > SA_EXEC_ID);
 
-/* Caller holds a task reference. Serialize both sources with task_lock(). */
-long sa_task_ux(struct task_struct *task, bool app, bool write, u32 value)
+/* The caller holds a task reference. Never carry either mask across exec. */
+static int sa_task_lock(struct task_struct *task)
 {
 	u64 *data = task->android_oem_data1;
-	u32 state = 0;
 	int ret;
 
 	ret = down_read_killable(&task->signal->exec_update_lock);
@@ -31,22 +43,64 @@ long sa_task_ux(struct task_struct *task, bool app, bool write, u32 value)
 	task_lock(task);
 	if (!pid_alive(task) || !task->mm ||
 	    (task->flags & (PF_KTHREAD | PF_EXITING))) {
-		ret = -ESRCH;
-		goto out;
+		task_unlock(task);
+		up_read(&task->signal->exec_update_lock);
+		return -ESRCH;
 	}
+	if (data[SA_EXEC_ID] != task->self_exec_id) {
+		data[SA_IM_STATE] = 0;
+		data[SA_UX_STATE] = 0;
+		data[SA_EXEC_ID] = task->self_exec_id;
+	}
+	return 0;
+}
 
-	if (data[SA_UX_EXEC_ID] == task->self_exec_id)
-		state = data[SA_UX_STATE];
-	if (write) {
-		ret = sa_ux_update(state, value, app, &state);
-		if (ret)
-			goto out;
-		data[SA_UX_STATE] = state;
-		data[SA_UX_EXEC_ID] = task->self_exec_id;
-	}
-	ret = state;
-out:
+static void sa_task_unlock(struct task_struct *task)
+{
 	task_unlock(task);
 	up_read(&task->signal->exec_update_lock);
+}
+
+long sa_task_ux(struct task_struct *task, bool app, bool write, u32 value)
+{
+	u64 *data = task->android_oem_data1;
+	u32 state;
+	int ret;
+
+	ret = sa_task_lock(task);
+	if (ret)
+		return ret;
+
+	state = data[SA_UX_STATE];
+	if (write) {
+		ret = sa_ux_update(state, value, app, &state);
+		if (!ret)
+			data[SA_UX_STATE] = state;
+	}
+	sa_task_unlock(task);
+	if (ret)
+		return ret;
+	return state;
+}
+
+int sa_task_im(struct task_struct *task, bool app, bool write, u32 flag, u64 *result)
+{
+	u64 *data = task->android_oem_data1;
+	u64 state;
+	int ret;
+
+	ret = sa_task_lock(task);
+	if (ret)
+		return ret;
+
+	state = data[SA_IM_STATE];
+	if (write) {
+		ret = sa_im_update(state, app, flag, &state);
+		if (!ret)
+			data[SA_IM_STATE] = state;
+	}
+	sa_task_unlock(task);
+	if (!ret)
+		*result = lower_32_bits(state) | upper_32_bits(state);
 	return ret;
 }
