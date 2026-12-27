@@ -706,7 +706,7 @@ config OPLUS_SCHED_ASSIST_KUNIT_TEST
 	depends on KUNIT && OPLUS_SCHED_ASSIST
 	default KUNIT_ALL_TESTS
 	help
-	  Exercise the scene parser and per-thread UX state transitions
+	  Exercise the scene parser, per-thread UX state and thread markers
 	  without changing live tasks or requiring an Android service.
 	  Verify that rejected requests leave the result untouched and
 	  that application hints cannot replace system hints or priorities.
