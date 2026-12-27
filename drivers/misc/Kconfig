@@ -693,13 +693,13 @@ config OPLUS_FEATURE_HANS
 	  binder, signal, and netfilter hooks for the ColorOS hans daemon.
 
 config OPLUS_SCHED_ASSIST
-	bool "OPLUS scheduler assist scene interface"
-	depends on PROC_FS
+	bool "OPLUS scheduler assist interfaces"
+	depends on PROC_FS && ANDROID_VENDOR_OEM_DATA
 	help
-	  Track launch, animation and other scene hints from the OPLUS
+	  Track thread UX labels and application scene hints from the OPLUS
 	  performance service in /proc/oplus_scheduler/sched_assist/.
-	  Trace the changes for correlation with system activity. This
-	  interface does not change CPU selection or task priority.
+	  Trace requests for correlation with system activity. These
+	  interfaces do not change CPU selection or task priority.
 
 config OPLUS_SCHED_ASSIST_KUNIT_TEST
 	tristate "KUnit tests for OPLUS scheduler scene hints" if !KUNIT_ALL_TESTS

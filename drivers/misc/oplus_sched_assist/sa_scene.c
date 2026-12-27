@@ -9,6 +9,7 @@
 #include <linux/uaccess.h>
 
 #include "sa_scene.h"
+#include "sa_task.h"
 
 #define CREATE_TRACE_POINTS
 #include "sa_trace.h"
@@ -84,6 +85,7 @@ static const struct proc_ops sa_scene_ops = {
 static int __init sa_scene_init(void)
 {
 	struct proc_dir_entry *sa_root, *sa_dir, *scene_node;
+	int ret = -ENOMEM;
 
 	sa_root = proc_mkdir(OPLUS_SA_PROC_ROOT, NULL);
 	if (!sa_root)
@@ -98,12 +100,15 @@ static int __init sa_scene_init(void)
 	if (!scene_node)
 		goto err_remove_dir;
 	proc_set_user(scene_node, GLOBAL_ROOT_UID, KGIDT_INIT(1000));
-	return 0;
+	ret = sa_ux_proc_init(sa_dir);
+	if (!ret)
+		return 0;
 
+	proc_remove(scene_node);
 err_remove_dir:
 	remove_proc_entry(OPLUS_SA_PROC_DIR, sa_root);
 err_remove_root:
 	remove_proc_entry(OPLUS_SA_PROC_ROOT, NULL);
-	return -ENOMEM;
+	return ret;
 }
 late_initcall(sa_scene_init);

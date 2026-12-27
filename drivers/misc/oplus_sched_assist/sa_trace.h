@@ -39,6 +39,33 @@ TRACE_EVENT(oplus_sa_scene,
 		  __entry->result)
 );
 
+TRACE_EVENT(oplus_sa_ux,
+	TP_PROTO(bool app, bool write, pid_t tgid, pid_t tid, u32 value, long result),
+	TP_ARGS(app, write, tgid, tid, value, result),
+
+	TP_STRUCT__entry(
+		__field(bool, app)
+		__field(bool, write)
+		__field(pid_t, tgid)
+		__field(pid_t, tid)
+		__field(u32, value)
+		__field(long, result)
+	),
+
+	TP_fast_assign(
+		__entry->app = app;
+		__entry->write = write;
+		__entry->tgid = tgid;
+		__entry->tid = tid;
+		__entry->value = value;
+		__entry->result = result;
+	),
+
+	TP_printk("app=%d write=%d tgid=%d tid=%d value=0x%x result=%ld",
+		  __entry->app, __entry->write, __entry->tgid, __entry->tid,
+		  __entry->value, __entry->result)
+);
+
 #endif /* _TRACE_OPLUS_SCHED_ASSIST_H */
 
 #undef TRACE_INCLUDE_PATH
