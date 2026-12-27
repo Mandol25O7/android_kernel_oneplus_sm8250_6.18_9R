@@ -3,3 +3,4 @@
 # Allow define_trace.h to include the local trace header again.
 CFLAGS_sa_scene.o := -I$(src)
 obj-y += sa_scene.o
+obj-$(CONFIG_OPLUS_SCHED_ASSIST_KUNIT_TEST) += sa_scene_test.o

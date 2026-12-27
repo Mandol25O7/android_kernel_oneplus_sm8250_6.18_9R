@@ -701,6 +701,16 @@ config OPLUS_SCHED_ASSIST
 	  Trace the changes for correlation with system activity. This
 	  interface does not change CPU selection or task priority.
 
+config OPLUS_SCHED_ASSIST_KUNIT_TEST
+	tristate "KUnit tests for OPLUS scheduler scene hints" if !KUNIT_ALL_TESTS
+	depends on KUNIT && OPLUS_SCHED_ASSIST
+	default KUNIT_ALL_TESTS
+	help
+	  Exercise the decimal input parser and scene bit operations without
+	  changing the live scene or requiring an Android performance service.
+	  Verify that malformed writes leave the result untouched and that
+	  adding or removing one hint preserves other active scene bits.
+
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"
 source "drivers/misc/cb710/Kconfig"
