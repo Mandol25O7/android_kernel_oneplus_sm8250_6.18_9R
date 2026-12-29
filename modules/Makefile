@@ -12,7 +12,7 @@ LLVM_FLAGS := ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
 	AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump \
 	READELF=llvm-readelf STRIP=llvm-strip
 
-.PHONY: all clean msm_vidc camera task_cpustats midas dft_olc dft_kernel_fb mm_kevent dft_feedback dfr_fdleak dfr_wq_record dfr_diag dfr_escape dfr_last_boot_reason dfr_ubt dfr_kp_freeze dfr_obs
+.PHONY: all clean msm_vidc camera task_cpustats midas dft_olc dft_kernel_fb mm_kevent dft_feedback dfr_fdleak dfr_wq_record dfr_diag dfr_escape dfr_last_boot_reason dfr_ubt dfr_kp_freeze dfr_obs rpmh_statics sync_fence rpmh_sync_obs
 
 define build_oplus_mod
 	@mkdir -p "$(OUT_MODS)"
@@ -45,6 +45,9 @@ ifeq ($(OPLUS_FEATURE_DFR_DIAG),yes)
 endif
 ifeq ($(OPLUS_FEATURE_DFR_OBS),yes)
 	$(MAKE) dfr_obs
+endif
+ifeq ($(OPLUS_FEATURE_RPMH_SYNC_OBS),yes)
+	$(MAKE) rpmh_sync_obs
 endif
 
 msm_vidc:
@@ -134,6 +137,14 @@ dfr_kp_freeze:
 	$(call build_oplus_mod,dfr_kp_freeze,oplus_bsp_dfr_kp_freeze_detect.ko)
 
 dfr_obs: dfr_escape dfr_last_boot_reason dfr_ubt dfr_kp_freeze
+
+rpmh_statics:
+	$(call build_oplus_mod,rpmh_statics,oplus_rpmh_statics.ko)
+
+sync_fence:
+	$(call build_oplus_mod,sync_fence,oplus_sync_fence.ko)
+
+rpmh_sync_obs: rpmh_statics sync_fence
 
 clean:
 	@rm -rf "$(OUT_MODS)"
