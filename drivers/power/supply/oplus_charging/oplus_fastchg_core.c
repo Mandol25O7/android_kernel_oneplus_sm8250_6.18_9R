@@ -6,6 +6,7 @@
 #include <linux/alarmtimer.h>
 #include <linux/atomic.h>
 #include <linux/device.h>
+#include <linux/jiffies.h>
 #include <linux/kobject.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -34,7 +35,13 @@ int oplus_svooc_max_lvl = 12;
 module_param_named(svooc_max_lvl, oplus_svooc_max_lvl, int, 0644);
 MODULE_PARM_DESC(svooc_max_lvl, "Max RK826 current level index 1..12 (12=6.5A, default: 12)");
 
+static unsigned int plc_timeout_ms;
+module_param(plc_timeout_ms, uint, 0644);
+MODULE_PARM_DESC(plc_timeout_ms, "PLC request timeout in ms (0 disables timeout)");
+
 struct oplus_fastchg_state g_oplus_chg = {
+	.plc.soc = OPLUS_PLC_SOC_MIN,
+	.plc_status = OPLUS_PLC_STATUS_DISABLE,
 	.mmi_charging_enable = true,
 	.allow_i2c_reading = true,
 	.limit_soc = 100,
@@ -253,6 +260,30 @@ void oplus_chg_eval_limit_locked(const struct oplus_chg_telemetry *t)
 	chg->limit_sample_ns = t->bms_ts_ns;
 }
 
+/* The compatibility battery supply may return defaults without a gauge. */
+static bool oplus_plc_sample_valid(const struct oplus_chg_telemetry *t)
+{
+	return t->valid && t->bms_ts_ns &&
+	       ktime_get_boottime_ns() - t->bms_ts_ns <=
+			2ULL * OPLUS_MONITOR_INTERVAL_MS * NSEC_PER_MSEC;
+}
+
+static void oplus_chg_eval_plc_locked(const struct oplus_chg_telemetry *t)
+{
+	struct oplus_fastchg_state *chg = &g_oplus_chg;
+	unsigned int timeout = READ_ONCE(plc_timeout_ms);
+	bool online, expired;
+
+	lockdep_assert_held(&chg->lock);
+	online = !chg->otg_active && (t->usb_present || chg->sv_active ||
+				      chg->sv_transition_keep);
+	expired = timeout && time_after_eq(jiffies, chg->plc_last_feed +
+					    msecs_to_jiffies(timeout));
+	chg->plc_status = oplus_plc_status(&chg->plc, online, oplus_plc_sample_valid(t),
+					   t->soc, chg->plc_bypass_active, expired);
+	WRITE_ONCE(chg->plc_bypass_active, chg->plc_status == OPLUS_PLC_STATUS_ENABLE);
+}
+
 /* ---------------- JEITA / Thermal / 2S Safety Policy ---------------- */
 static void oplus_apply_mp2650_policy(const struct oplus_chg_telemetry *t)
 {
@@ -306,7 +337,7 @@ static void oplus_apply_mp2650_policy(const struct oplus_chg_telemetry *t)
 	if (!g_oplus_chg.mmi_charging_enable)
 		allow_chg = false;
 
-	if (g_oplus_chg.limit_cutoff)
+	if (g_oplus_chg.limit_cutoff || g_oplus_chg.plc_bypass_active)
 		allow_chg = false;
 
 	g_oplus_chg.notify_code = notify;
@@ -395,8 +426,8 @@ static void oplus_apply_mp2650_policy(const struct oplus_chg_telemetry *t)
 static void oplus_monitor_work_fn(struct work_struct *work)
 {
 	struct oplus_chg_telemetry t;
-	int prev_proto;
-	bool prev_cutoff;
+	int prev_proto, prev_plc;
+	bool prev_cutoff, plc_changed;
 
 	if (atomic_read(&oplus_unloading) || atomic_read(&oplus_suspending))
 		return;
@@ -409,20 +440,23 @@ static void oplus_monitor_work_fn(struct work_struct *work)
 	oplus_chg_read_telemetry_ex(&t, false);
 	mutex_lock(&g_oplus_chg.lock);
 	prev_proto = g_oplus_chg.protocol_type;
+	prev_plc = g_oplus_chg.plc_status;
 	prev_cutoff = g_oplus_chg.limit_cutoff;
 	if (t.bms_ts_ns && t.bms_ts_ns < g_oplus_chg.telem.bms_ts_ns)
 		t = g_oplus_chg.telem;
 	oplus_chg_eval_limit_locked(&t);
+	oplus_chg_eval_plc_locked(&t);
 	g_oplus_chg.telem = t;
 	oplus_apply_mp2650_policy(&t);
+	plc_changed = prev_plc != g_oplus_chg.plc_status;
 	mutex_unlock(&g_oplus_chg.lock);
 
 	oplus_rk826_evaluate_switch(&t);
 	oplus_chg_sync_bms_state();
 
-	if (prev_cutoff != READ_ONCE(g_oplus_chg.limit_cutoff))
+	if (plc_changed || prev_cutoff != READ_ONCE(g_oplus_chg.limit_cutoff))
 		oplus_chg_notify_psy_changed();
-	if (prev_proto != g_oplus_chg.protocol_type)
+	if (plc_changed || prev_proto != g_oplus_chg.protocol_type)
 		oplus_chg_notify_hal_uevent();
 
 	if (!atomic_read(&oplus_unloading) && !atomic_read(&oplus_suspending))
@@ -443,10 +477,10 @@ static void oplus_arm_limit_alarm(void)
 	int seconds;
 
 	mutex_lock(&chg->lock);
-	if (chg->limit_enabled && chg->limit_soc < 100 &&
+	if (((chg->limit_enabled && chg->limit_soc < 100) || chg->plc.enabled) &&
 	    chg->telem.usb_present && !chg->otg_active) {
 		/* Poll less often while waiting for the pack to discharge. */
-		seconds = chg->limit_cutoff ? 120 : 20;
+		seconds = chg->limit_cutoff && !chg->plc.enabled ? 120 : 20;
 		alarm_start_relative(&limit_alarm, ktime_set(seconds, 0));
 	}
 	mutex_unlock(&chg->lock);
@@ -1009,9 +1043,45 @@ static DEVICE_ATTR_RO(chg_diag);
 static ssize_t plc_show(struct device *dev,
 			struct device_attribute *attr, char *buf)
 {
-	return sysfs_emit(buf, "0\n");
+	struct oplus_fastchg_state *chg = &g_oplus_chg;
+
+	guard(mutex)(&chg->lock);
+	return sysfs_emit(buf, "status=%d\nswitch=%d\nsoc=%d\ncallname=%d\nbuck=%d\n",
+			  chg->plc_status, chg->plc.enabled, chg->plc.soc,
+			  chg->plc.callname, chg->plc.buck);
 }
-static DEVICE_ATTR_RO(plc);
+
+static ssize_t plc_store(struct device *dev, struct device_attribute *attr,
+			 const char *buf, size_t count)
+{
+	struct oplus_fastchg_state *chg = &g_oplus_chg;
+	bool abort, changed;
+	int ret, previous;
+
+	mutex_lock(&chg->lock);
+	ret = oplus_plc_parse(&chg->plc, buf, count);
+	if (ret) {
+		mutex_unlock(&chg->lock);
+		return ret;
+	}
+	previous = chg->plc_status;
+	chg->plc_last_feed = jiffies;
+	oplus_chg_eval_plc_locked(&chg->telem);
+	abort = chg->plc_bypass_active;
+	changed = previous != chg->plc_status;
+	mutex_unlock(&chg->lock);
+
+	/* RK826 can take the coordinator lock while holding proto_lock. */
+	if (abort)
+		oplus_rk826_abort_fastchg("plc_bypass");
+	oplus_chg_kick_monitor_now();
+	if (changed) {
+		oplus_chg_notify_psy_changed();
+		oplus_chg_notify_hal_uevent();
+	}
+	return count;
+}
+static DEVICE_ATTR_RW(plc);
 
 static struct attribute *oplus_common_attrs[] = {
 	&dev_attr_adapter_power.attr,

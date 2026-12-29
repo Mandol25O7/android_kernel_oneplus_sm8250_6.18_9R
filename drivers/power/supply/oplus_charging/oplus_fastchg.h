@@ -9,6 +9,7 @@
 #include <linux/workqueue.h>
 
 #include "oplus_bms_api.h"
+#include "oplus_plc.h"
 
 /* OPLUS charger subtype enum (matches ColorOS 17 charger-V6 HAL) */
 enum oplus_charger_subtype {
@@ -115,6 +116,12 @@ struct oplus_fastchg_state {
 	int limit_caller;
 	int limit_samples;
 	u64 limit_sample_ns;
+
+	struct oplus_plc_request plc;
+	bool plc_bypass_active;
+	int plc_status;
+	unsigned long plc_last_feed;
+
 	int boot_completed;
 	int otg_switch;
 	bool otg_active;
