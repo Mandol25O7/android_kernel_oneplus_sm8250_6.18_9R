@@ -12,7 +12,7 @@ LLVM_FLAGS := ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
 	AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump \
 	READELF=llvm-readelf STRIP=llvm-strip
 
-.PHONY: all clean msm_vidc camera task_cpustats midas
+.PHONY: all clean msm_vidc camera task_cpustats midas dft_olc dft_kernel_fb mm_kevent dft_feedback
 
 all:
 ifeq ($(OPLUS_FEATURE_MSM_VIDC),yes)
@@ -26,6 +26,9 @@ ifeq ($(OPLUS_FEATURE_TASK_CPUSTATS),yes)
 endif
 ifeq ($(OPLUS_FEATURE_MIDAS),yes)
 	$(MAKE) midas
+endif
+ifeq ($(OPLUS_FEATURE_DFT_FEEDBACK),yes)
+	$(MAKE) dft_feedback
 endif
 
 msm_vidc:
@@ -63,6 +66,36 @@ midas:
 	$(MAKE) -C "$(KSRC)" O="$(KDIR)" M="$(OUT_MODS)/.build/midas" $(LLVM_FLAGS) -j$(JOBS) modules
 	@cp -f "$(OUT_MODS)/.build/midas/oplus_bsp_midas.ko" "$(OUT_MODS)/oplus_bsp_midas.ko"
 	@echo "Built: $(OUT_MODS)/oplus_bsp_midas.ko"
+
+dft_olc:
+	@mkdir -p "$(OUT_MODS)"
+	@rm -rf "$(OUT_MODS)/.build/dft_olc"
+	@mkdir -p "$(OUT_MODS)/.build"
+	@cp -a "$(CURDIR)/oplus/dft_olc" "$(OUT_MODS)/.build/dft_olc"
+	$(MAKE) -C "$(KSRC)" O="$(KDIR)" M="$(OUT_MODS)/.build/dft_olc" $(LLVM_FLAGS) -j$(JOBS) modules
+	@cp -f "$(OUT_MODS)/.build/dft_olc/oplus_bsp_dft_olc.ko" "$(OUT_MODS)/oplus_bsp_dft_olc.ko"
+	@echo "Built: $(OUT_MODS)/oplus_bsp_dft_olc.ko"
+
+dft_kernel_fb:
+	@mkdir -p "$(OUT_MODS)"
+	@rm -rf "$(OUT_MODS)/.build/dft_kernel_fb"
+	@mkdir -p "$(OUT_MODS)/.build"
+	@cp -a "$(CURDIR)/oplus/dft_kernel_fb" "$(OUT_MODS)/.build/dft_kernel_fb"
+	$(MAKE) -C "$(KSRC)" O="$(KDIR)" M="$(OUT_MODS)/.build/dft_kernel_fb" $(LLVM_FLAGS) -j$(JOBS) modules
+	@cp -f "$(OUT_MODS)/.build/dft_kernel_fb/oplus_bsp_dft_kernel_fb.ko" "$(OUT_MODS)/oplus_bsp_dft_kernel_fb.ko"
+	@echo "Built: $(OUT_MODS)/oplus_bsp_dft_kernel_fb.ko"
+
+mm_kevent:
+	@mkdir -p "$(OUT_MODS)"
+	@rm -rf "$(OUT_MODS)/.build/mm_kevent"
+	@mkdir -p "$(OUT_MODS)/.build"
+	@cp -a "$(CURDIR)/oplus/mm_kevent" "$(OUT_MODS)/.build/mm_kevent"
+	$(MAKE) -C "$(KSRC)" O="$(KDIR)" M="$(OUT_MODS)/.build/mm_kevent" $(LLVM_FLAGS) -j$(JOBS) modules
+	@cp -f "$(OUT_MODS)/.build/mm_kevent/oplus_mm_kevent.ko" "$(OUT_MODS)/oplus_mm_kevent.ko"
+	@cp -f "$(OUT_MODS)/.build/mm_kevent/oplus_mm_kevent_fb.ko" "$(OUT_MODS)/oplus_mm_kevent_fb.ko"
+	@echo "Built: $(OUT_MODS)/oplus_mm_kevent.ko $(OUT_MODS)/oplus_mm_kevent_fb.ko"
+
+dft_feedback: dft_olc dft_kernel_fb mm_kevent
 
 clean:
 	@rm -rf "$(OUT_MODS)"
