@@ -12,7 +12,7 @@ LLVM_FLAGS := ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
 	AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump \
 	READELF=llvm-readelf STRIP=llvm-strip
 
-.PHONY: all clean msm_vidc camera task_cpustats midas dft_olc dft_kernel_fb mm_kevent dft_feedback dfr_fdleak dfr_wq_record dfr_diag dfr_escape dfr_last_boot_reason dfr_ubt dfr_kp_freeze dfr_obs rpmh_statics sync_fence rpmh_sync_obs mm_memleak_detect mm_sigkill_diag mm_dump_tasks mm_obs
+.PHONY: all clean msm_vidc camera task_cpustats midas dft_olc dft_kernel_fb mm_kevent dft_feedback dfr_fdleak dfr_wq_record dfr_diag dfr_escape dfr_last_boot_reason dfr_ubt dfr_kp_freeze dfr_obs rpmh_statics sync_fence rpmh_sync_obs mm_memleak_detect mm_sigkill_diag mm_dump_tasks mm_obs storage_io_metrics storage_file_record storage_log storage_obs
 
 define build_oplus_mod
 	@mkdir -p "$(OUT_MODS)"
@@ -51,6 +51,9 @@ ifeq ($(OPLUS_FEATURE_RPMH_SYNC_OBS),yes)
 endif
 ifeq ($(OPLUS_FEATURE_MM_OBS),yes)
 	$(MAKE) mm_obs
+endif
+ifeq ($(OPLUS_FEATURE_STORAGE_OBS),yes)
+	$(MAKE) storage_obs
 endif
 
 msm_vidc:
@@ -159,6 +162,17 @@ mm_dump_tasks:
 	$(call build_oplus_mod,mm_dump_tasks,oplus_bsp_dump_tasks_mem.ko)
 
 mm_obs: mm_memleak_detect mm_sigkill_diag mm_dump_tasks
+
+storage_io_metrics:
+	$(call build_oplus_mod,storage_io_metrics,oplus_bsp_storage_io_metrics.ko)
+
+storage_file_record:
+	$(call build_oplus_mod,storage_file_record,oplus_file_record.ko)
+
+storage_log:
+	$(call build_oplus_mod,storage_log,storage_log.ko)
+
+storage_obs: storage_io_metrics storage_file_record storage_log
 
 clean:
 	@rm -rf "$(OUT_MODS)"
