@@ -12,7 +12,17 @@ LLVM_FLAGS := ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
 	AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump \
 	READELF=llvm-readelf STRIP=llvm-strip
 
-.PHONY: all clean msm_vidc camera task_cpustats midas dft_olc dft_kernel_fb mm_kevent dft_feedback
+.PHONY: all clean msm_vidc camera task_cpustats midas dft_olc dft_kernel_fb mm_kevent dft_feedback dfr_fdleak dfr_wq_record dfr_diag dfr_escape dfr_last_boot_reason dfr_ubt dfr_kp_freeze dfr_obs
+
+define build_oplus_mod
+	@mkdir -p "$(OUT_MODS)"
+	@rm -rf "$(OUT_MODS)/.build/$(1)"
+	@mkdir -p "$(OUT_MODS)/.build"
+	@cp -a "$(CURDIR)/oplus/$(1)" "$(OUT_MODS)/.build/$(1)"
+	$(MAKE) -C "$(KSRC)" O="$(KDIR)" M="$(OUT_MODS)/.build/$(1)" $(LLVM_FLAGS) -j$(JOBS) modules
+	@cp -f "$(OUT_MODS)/.build/$(1)/$(2)" "$(OUT_MODS)/$(2)"
+	@echo "Built: $(OUT_MODS)/$(2)"
+endef
 
 all:
 ifeq ($(OPLUS_FEATURE_MSM_VIDC),yes)
@@ -29,6 +39,12 @@ ifeq ($(OPLUS_FEATURE_MIDAS),yes)
 endif
 ifeq ($(OPLUS_FEATURE_DFT_FEEDBACK),yes)
 	$(MAKE) dft_feedback
+endif
+ifeq ($(OPLUS_FEATURE_DFR_DIAG),yes)
+	$(MAKE) dfr_diag
+endif
+ifeq ($(OPLUS_FEATURE_DFR_OBS),yes)
+	$(MAKE) dfr_obs
 endif
 
 msm_vidc:
@@ -96,6 +112,28 @@ mm_kevent:
 	@echo "Built: $(OUT_MODS)/oplus_mm_kevent.ko $(OUT_MODS)/oplus_mm_kevent_fb.ko"
 
 dft_feedback: dft_olc dft_kernel_fb mm_kevent
+
+dfr_fdleak:
+	$(call build_oplus_mod,dfr_fdleak,oplus_bsp_dfr_fdleak_check.ko)
+
+dfr_wq_record:
+	$(call build_oplus_mod,dfr_wq_record,oplus_bsp_dfr_workqueue_record.ko)
+
+dfr_diag: dfr_fdleak dfr_wq_record
+
+dfr_escape:
+	$(call build_oplus_mod,dfr_escape,oplus_bsp_dfr_escape_mode.ko)
+
+dfr_last_boot_reason:
+	$(call build_oplus_mod,dfr_last_boot_reason,oplus_bsp_dfr_last_boot_reason.ko)
+
+dfr_ubt:
+	$(call build_oplus_mod,dfr_ubt,oplus_bsp_dfr_ubt.ko)
+
+dfr_kp_freeze:
+	$(call build_oplus_mod,dfr_kp_freeze,oplus_bsp_dfr_kp_freeze_detect.ko)
+
+dfr_obs: dfr_escape dfr_last_boot_reason dfr_ubt dfr_kp_freeze
 
 clean:
 	@rm -rf "$(OUT_MODS)"
