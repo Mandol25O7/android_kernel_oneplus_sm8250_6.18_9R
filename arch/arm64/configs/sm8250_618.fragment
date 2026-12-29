@@ -319,3 +319,9 @@ CONFIG_HYBRIDSWAP_SWAPD=y
 CONFIG_HYBRIDSWAP_CORE=y
 CONFIG_KCOMPRESSD=y
 CONFIG_OPLUS_ZRAM_OPT=y
+
+# OPLUS HMBird II (sched_ext eBPF infrastructure)
+CONFIG_HMBIRD_SCHED_BPF=y
+# Release + BTF + Rust without host libdw-dev (SM8250 builds all DLKMs against own tree)
+# CONFIG_GENDWARFKSYMS is not set
+# CONFIG_MODVERSIONS is not set
