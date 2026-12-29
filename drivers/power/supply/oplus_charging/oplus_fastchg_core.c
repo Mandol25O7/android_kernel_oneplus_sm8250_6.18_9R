@@ -46,6 +46,7 @@ struct oplus_fastchg_state g_oplus_chg = {
 	.allow_i2c_reading = true,
 	.limit_soc = 100,
 	.recharge_soc = 95,
+	.rechg_soc = 95,
 };
 
 static struct class *oplus_chg_class;
@@ -285,6 +286,30 @@ static void oplus_chg_eval_plc_locked(const struct oplus_chg_telemetry *t)
 }
 
 /* ---------------- JEITA / Thermal / 2S Safety Policy ---------------- */
+static int oplus_bypass_icl(const struct oplus_chg_telemetry *t, int target)
+{
+	int budget;
+
+	if (!oplus_plc_sample_valid(t) || !t->usb_online || t->pc_port_online ||
+	    g_oplus_chg.sv_active ||
+	    g_oplus_chg.sv_transition_keep ||
+	    (t->usb_type != POWER_SUPPLY_TYPE_USB_PD &&
+	     t->usb_type != POWER_SUPPLY_TYPE_USB_DCP))
+		return target;
+
+	budget = oplus_psy_bridge_bypass_icl_ma();
+	if (budget <= 0)
+		return target;
+
+	if (t->usb_type == POWER_SUPPLY_TYPE_USB_PD &&
+	    t->temp_deci >= OPLUS_TEMP_COOL_DECI &&
+	    t->temp_deci < OPLUS_TEMP_WARM_DECI &&
+	    g_oplus_chg.normal_cool_down <= 0 && g_oplus_chg.cool_down <= 0)
+		target = OPLUS_ICL_BYPASS_MAX_MA;
+
+	return min(target, budget);
+}
+
 static void oplus_apply_mp2650_policy(const struct oplus_chg_telemetry *t)
 {
 	int target_vfloat = OPLUS_VFLOAT_NORMAL_MV;
@@ -413,11 +438,22 @@ static void oplus_apply_mp2650_policy(const struct oplus_chg_telemetry *t)
 		}
 	}
 
+	/* Only grant extra system headroom after CHG_EN is cleared. */
+	if (!allow_chg) {
+		if (oplus_mp2650_enable_charging(false)) {
+			oplus_mp2650_set_icl_ma(OPLUS_ICL_SDP_MA);
+			return;
+		}
+		if (!notify && g_oplus_chg.mmi_charging_enable &&
+		    (g_oplus_chg.plc_bypass_active || g_oplus_chg.limit_cutoff))
+			target_icl = oplus_bypass_icl(t, target_icl);
+	}
+
 	oplus_mp2650_set_vfloat_mv(target_vfloat);
-	oplus_mp2650_set_icl_ma(target_icl);
+	/* Do not resume pack charging with a stale bypass input limit. */
+	if (oplus_mp2650_set_icl_ma(target_icl))
+		return;
 	oplus_mp2650_set_fcc_ma(target_fcc);
-	if (!allow_chg)
-		oplus_mp2650_enable_charging(false);
 	oplus_mp2650_suspend_charger(false);
 	if (allow_chg)
 		oplus_mp2650_enable_charging(true);
@@ -623,6 +659,132 @@ static ssize_t smartchg_soh_support_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(smartchg_soh_support);
 
+/*
+ * ColorOS charger V11 reads these UI fields independently of the
+ * writable charge-limit control.  Report only values present in the BMS
+ * cache instead of substituting a nominal battery health value.
+ */
+static ssize_t battery_ui_cc_show(struct device *dev,
+				  struct device_attribute *attr, char *buf)
+{
+	struct oplus_bms_snapshot snap;
+
+	if (oplus_bms_get_cached_snapshot(&snap) || !snap.valid ||
+	    snap.cycle_count < 0)
+		return -ENODATA;
+	return sysfs_emit(buf, "%d\n", snap.cycle_count);
+}
+static DEVICE_ATTR_RO(battery_ui_cc);
+
+static ssize_t battery_ui_soh_show(struct device *dev,
+				   struct device_attribute *attr, char *buf)
+{
+	struct oplus_bms_snapshot snap;
+
+	if (oplus_bms_get_cached_snapshot(&snap) || !snap.valid || snap.soh < 0)
+		return -ENODATA;
+	return sysfs_emit(buf, "%d\n", snap.soh);
+}
+static DEVICE_ATTR_RO(battery_ui_soh);
+
+static ssize_t battery_used_flag_show(struct device *dev,
+				      struct device_attribute *attr, char *buf)
+{
+	struct oplus_bms_snapshot snap;
+
+	if (oplus_bms_get_cached_snapshot(&snap) || !snap.valid ||
+	    snap.cycle_count < 0)
+		return -ENODATA;
+
+	/* The gauge exposes completed cycles, not replacement history. */
+	return sysfs_emit(buf, "%d\n", snap.cycle_count > 0);
+}
+static DEVICE_ATTR_RO(battery_used_flag);
+
+static ssize_t chg_path_show(struct device *dev,
+			     struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", READ_ONCE(g_oplus_chg.chg_path));
+}
+
+static ssize_t chg_path_store(struct device *dev,
+			      struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	char input[64];
+	char *value, *caller;
+	int parsed, callname;
+
+	if (!count || count >= sizeof(input) || memchr(buf, '\0', count))
+		return -EINVAL;
+
+	memcpy(input, buf, count);
+	input[count] = '\0';
+	value = strim(input);
+	if (!*value)
+		return -EINVAL;
+	if (!strncmp(value, "chgpath=", 8))
+		value += 8;
+	/* V11 appends callname directly, without a separator. */
+	caller = strstr(value, "callname=");
+	if (caller) {
+		*caller = '\0';
+		if (kstrtoint(caller + strlen("callname="), 10, &callname))
+			return -EINVAL;
+	}
+	if (kstrtoint(value, 10, &parsed))
+		return -EINVAL;
+
+	WRITE_ONCE(g_oplus_chg.chg_path, clamp(parsed, 0, 2));
+	return count;
+}
+static DEVICE_ATTR_RW(chg_path);
+
+static ssize_t rechg_soc_show(struct device *dev,
+			      struct device_attribute *attr, char *buf)
+{
+	struct oplus_fastchg_state *chg = &g_oplus_chg;
+
+	guard(mutex)(&chg->lock);
+	if (chg->rechg_tuple)
+		return sysfs_emit(buf, "%d,%d\n", chg->rechg_enabled, chg->rechg_soc);
+	return sysfs_emit(buf, "%d\n", chg->rechg_soc);
+}
+
+static ssize_t rechg_soc_store(struct device *dev, struct device_attribute *attr,
+			       const char *buf, size_t count)
+{
+	struct oplus_fastchg_state *chg = &g_oplus_chg;
+	char input[32], *cursor, *first;
+	int enabled = 0, soc;
+
+	if (!count || count >= sizeof(input) || memchr(buf, 0, count))
+		return -EINVAL;
+	memcpy(input, buf, count);
+	input[count] = 0;
+	cursor = strim(input);
+	first = strsep(&cursor, ",");
+
+	/* Keep legacy percentage writes separate from V11 enable,threshold. */
+	if (cursor) {
+		if (kstrtoint(first, 10, &enabled) || (enabled != 0 && enabled != 1) ||
+		    kstrtoint(cursor, 10, &soc) || soc < 0 || soc > 100 ||
+		    (enabled && soc == 100))
+			return -EINVAL;
+	} else {
+		if (kstrtoint(first, 10, &soc))
+			return -EINVAL;
+		soc = clamp(soc, 0, 99);
+	}
+
+	guard(mutex)(&chg->lock);
+	chg->rechg_tuple = !!cursor;
+	chg->rechg_enabled = enabled;
+	chg->rechg_soc = soc;
+	return count;
+}
+static DEVICE_ATTR_RW(rechg_soc);
+
 static ssize_t battery_fcc_show(struct device *dev,
 				struct device_attribute *attr, char *buf)
 {
@@ -747,6 +909,11 @@ static struct attribute *oplus_battery_attrs[] = {
 	&dev_attr_normal_cool_down.attr,
 	&dev_attr_normal_current_now.attr,
 	&dev_attr_battery_type.attr,
+	&dev_attr_chg_path.attr,
+	&dev_attr_battery_ui_cc.attr,
+	&dev_attr_battery_ui_soh.attr,
+	&dev_attr_battery_used_flag.attr,
+	&dev_attr_rechg_soc.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(oplus_battery);
