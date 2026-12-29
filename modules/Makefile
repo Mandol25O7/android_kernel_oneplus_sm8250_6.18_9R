@@ -12,7 +12,7 @@ LLVM_FLAGS := ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
 	AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump \
 	READELF=llvm-readelf STRIP=llvm-strip
 
-.PHONY: all clean msm_vidc camera task_cpustats midas dft_olc dft_kernel_fb mm_kevent dft_feedback dfr_fdleak dfr_wq_record dfr_diag dfr_escape dfr_last_boot_reason dfr_ubt dfr_kp_freeze dfr_obs rpmh_statics sync_fence rpmh_sync_obs mm_memleak_detect mm_sigkill_diag mm_dump_tasks mm_obs storage_io_metrics storage_file_record storage_log storage_obs
+.PHONY: all clean msm_vidc camera task_cpustats midas dft_olc dft_kernel_fb mm_kevent dft_feedback dfr_fdleak dfr_wq_record dfr_diag dfr_escape dfr_last_boot_reason dfr_ubt dfr_kp_freeze dfr_obs rpmh_statics sync_fence rpmh_sync_obs mm_memleak_detect mm_sigkill_diag mm_dump_tasks mm_obs storage_io_metrics storage_file_record storage_log storage_obs net_data_module net_dns_hook net_apps_monitor net_stats_calc net_base
 
 define build_oplus_mod
 	@mkdir -p "$(OUT_MODS)"
@@ -54,6 +54,9 @@ ifeq ($(OPLUS_FEATURE_MM_OBS),yes)
 endif
 ifeq ($(OPLUS_FEATURE_STORAGE_OBS),yes)
 	$(MAKE) storage_obs
+endif
+ifeq ($(OPLUS_FEATURE_NET_BASE),yes)
+	$(MAKE) net_base
 endif
 
 msm_vidc:
@@ -173,6 +176,20 @@ storage_log:
 	$(call build_oplus_mod,storage_log,storage_log.ko)
 
 storage_obs: storage_io_metrics storage_file_record storage_log
+
+net_data_module:
+	$(call build_oplus_mod,net_data_module,oplus_network_data_module.ko)
+
+net_dns_hook:
+	$(call build_oplus_mod,net_dns_hook,oplus_network_dns_hook.ko)
+
+net_apps_monitor:
+	$(call build_oplus_mod,net_apps_monitor,oplus_network_app_monitor.ko)
+
+net_stats_calc:
+	$(call build_oplus_mod,net_stats_calc,oplus_network_stats_calc.ko)
+
+net_base: net_data_module net_dns_hook net_apps_monitor net_stats_calc
 
 clean:
 	@rm -rf "$(OUT_MODS)"
