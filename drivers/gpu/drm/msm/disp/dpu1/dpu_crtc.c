@@ -75,7 +75,6 @@ struct sde_drm_dim_layer_v1 {
 	struct sde_drm_dim_layer_cfg layer_cfg[SDE_MAX_DIM_LAYERS];
 };
 
-static struct drm_property *sm8250_dim_layer_property;
 
 static void _sde_crtc_setup_dim_layer_cfg(struct drm_crtc *crtc,
 		struct dpu_crtc_state *cstate,
@@ -695,6 +694,31 @@ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 		}
 	}
 
+	if (cstate->num_dim_layers) {
+		drm_atomic_crtc_for_each_plane(plane, crtc) {
+			enum dpu_stage stage;
+
+			state = plane->state;
+			if (!state || !state->visible)
+				continue;
+			pstate = to_dpu_plane_state(state);
+			if (pstate->plane_cust == 2 && !fp_pressed)
+				continue;
+			stage = pstate->stage;
+			if (fod_dim_active && stage >= dim_stage)
+				stage++;
+			if (stage >= generic_dim_stage)
+				stage++;
+			if (stage > maxblendstages) {
+				DPU_ERROR("crtc%d stage %d out of blendstages, dropping dim\n",
+					  crtc->base.id, stage);
+				generic_dim_stage = DPU_STAGE_MAX;
+				cstate->num_dim_layers = 0;
+				break;
+			}
+		}
+	}
+
 	drm_atomic_crtc_for_each_plane(plane, crtc) {
 		enum dpu_stage stage;
 
@@ -715,14 +739,6 @@ static void _dpu_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 			stage++;
 		if (cstate->num_dim_layers && stage >= generic_dim_stage)
 			stage++;
-		if (stage > maxblendstages) {
-			/* no free blendstage for the dim layer(s) */
-			DPU_ERROR(
-				"crtc%d stage %d out of blendstages, dropping dim\n",
-				crtc->base.id, stage);
-			cstate->num_dim_layers = 0;
-			stage--;
-		}
 
 		fb = state->fb;
 
@@ -1578,9 +1594,11 @@ static int dpu_crtc_atomic_set_property(struct drm_crtc *crtc,
 					uint64_t val)
 {
 	struct dpu_crtc_state *cstate = to_dpu_crtc_state(state);
+	struct dpu_kms *dpu_kms = _dpu_crtc_get_kms(crtc);
 
 	if (of_machine_is_compatible("qcom,sm8250") &&
-	    property == sm8250_dim_layer_property) {
+	    dpu_kms->dim_layer_property &&
+	    property == dpu_kms->dim_layer_property) {
 		/*
 		 * volatile property: userspace passes a pointer to a
 		 * sde_drm_dim_layer_v1 struct. NULL resets the dim layers.
@@ -1601,9 +1619,11 @@ static int dpu_crtc_atomic_get_property(struct drm_crtc *crtc,
 					uint64_t *val)
 {
 	struct dpu_crtc_state *cstate = to_dpu_crtc_state(state);
+	struct dpu_kms *dpu_kms = _dpu_crtc_get_kms(crtc);
 
 	if (of_machine_is_compatible("qcom,sm8250") &&
-	    property == sm8250_dim_layer_property) {
+	    dpu_kms->dim_layer_property &&
+	    property == dpu_kms->dim_layer_property) {
 		*val = cstate->dim_layer_usr_ptr;
 		return 0;
 	}
@@ -2422,15 +2442,15 @@ struct drm_crtc *dpu_crtc_init(struct drm_device *dev, struct drm_plane *plane,
 		 * sde_drm_dim_layer_v1 struct; volatile (force-dirty)
 		 * semantics like the downstream msm_property install.
 		 */
-		if (!sm8250_dim_layer_property) {
+		if (!dpu_kms->dim_layer_property) {
 			prop = drm_property_create_range(dev, 0, "dim_layer_v1",
 							 0, U64_MAX);
 			if (!prop)
 				return ERR_PTR(-ENOMEM);
-			sm8250_dim_layer_property = prop;
+			dpu_kms->dim_layer_property = prop;
 		}
 		drm_object_attach_property(&crtc->base,
-					   sm8250_dim_layer_property, 0);
+					   dpu_kms->dim_layer_property, 0);
 	}
 
 	DRM_DEBUG_KMS("%s: successfully initialized crtc\n", dpu_crtc->name);
