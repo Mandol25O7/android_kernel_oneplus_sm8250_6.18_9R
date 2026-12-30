@@ -154,6 +154,7 @@ static inline void sm8250_ofp_notify(unsigned long event) {}
 #if IS_ENABLED(CONFIG_DRM_OPLUS_DISPLAY_OFP)
 int oplus_display_register_panel(const struct oplus_display_panel_desc *desc, void *priv);
 void oplus_display_unregister_panel(void *priv);
+void oplus_display_set_panel_identity(const char *version, const char *manufacture);
 void oplus_display_set_power_status(int status);
 void sm8250_ofp_get_fod_dim(bool *fp_pressed, bool *dim_active, u32 *dim_alpha);
 void sm8250_ofp_get_fod_state(bool *fp_pressed, bool *dim_active,
@@ -174,6 +175,8 @@ u16 oplus_display_get_boot_splash_height(void);
 static inline int oplus_display_register_panel(const struct oplus_display_panel_desc *desc,
 					       void *priv) { return 0; }
 static inline void oplus_display_unregister_panel(void *priv) {}
+static inline void oplus_display_set_panel_identity(const char *version,
+						    const char *manufacture) {}
 static inline void oplus_display_set_power_status(int status) {}
 static inline void sm8250_ofp_get_fod_dim(bool *fp_pressed, bool *dim_active,
 					  u32 *dim_alpha)

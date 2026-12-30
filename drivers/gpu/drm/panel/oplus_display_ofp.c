@@ -10,9 +10,11 @@
 #include <linux/ioctl.h>
 #include <linux/ktime.h>
 #include <linux/miscdevice.h>
+#include <linux/proc_fs.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/mutex.h>
+#include <linux/seq_file.h>
 #include <linux/sm8250_oplus_ofp.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
@@ -36,6 +38,8 @@ static void *g_panel_priv;
 static u32 oplus_current_fps;
 static struct kobject *oplus_disp_kobj;
 static bool oplus_disp_misc_registered;
+static struct proc_dir_entry *oplus_devinfo_dir;
+static struct proc_dir_entry *oplus_devinfo_lcd;
 
 static int oplus_kernel_power_status = OPLUS_DISPLAY_POWER_OFF;
 static int oplus_request_power_status;
@@ -88,6 +92,22 @@ static bool oplus_is_hbm_active(void)
 	if (!desc || !desc->is_hbm_active)
 		return false;
 	return desc->is_hbm_active(priv);
+}
+
+/*
+ * Re-send the last requested seed after HBM exit or post_first_frame.
+ * Caller must hold oplus_hbm_hw_lock.
+ */
+static void oplus_display_reapply_seed_locked(
+	const struct oplus_display_panel_desc *desc, void *priv)
+{
+	int ret;
+
+	if (!READ_ONCE(oplus_seed_set) || !desc || !desc->set_seed)
+		return;
+	ret = desc->set_seed(priv, READ_ONCE(oplus_seed_mode));
+	if (ret >= 0)
+		WRITE_ONCE(oplus_seed_mode, (u32)ret);
 }
 
 static unsigned int oplus_bl_to_alpha(unsigned int brightness)
@@ -304,8 +324,8 @@ static int oplus_ofp_commit_hbm(struct drm_crtc *crtc, bool want_hbm,
 			 */
 			if (!ret && desc->hbm_exit_wait_vblank)
 				oplus_wait_crtc_vblanks(crtc, 1);
-			if (!ret && READ_ONCE(oplus_seed_set) && desc->set_seed)
-				desc->set_seed(priv, READ_ONCE(oplus_seed_mode));
+			if (!ret)
+				oplus_display_reapply_seed_locked(desc, priv);
 			pr_info("oplus_ofp: HBM_EXIT(sync) bl=%u dim=%d applied=%d fp=%d rc=%d dt=%lldus\n",
 				oplus_get_brightness(), want_dim, dim_applied,
 				READ_ONCE(oplus_fp_pressed), ret,
@@ -524,8 +544,8 @@ static int oplus_apply_ofp_state_locked(bool commit_planes)
 		if (desc->set_hbm) {
 			mutex_lock(&oplus_hbm_hw_lock);
 			hbm_ret = desc->set_hbm(priv, false);
-			if (!hbm_ret && READ_ONCE(oplus_seed_set) && desc->set_seed)
-				desc->set_seed(priv, READ_ONCE(oplus_seed_mode));
+			if (!hbm_ret)
+				oplus_display_reapply_seed_locked(desc, priv);
 			mutex_unlock(&oplus_hbm_hw_lock);
 		}
 		if (!want_dim && cur_dim) {
@@ -788,25 +808,43 @@ static struct kobj_attribute oplus_attr_panel_pwr = __ATTR(panel_pwr, 0444, pane
 static struct kobj_attribute oplus_attr_esd_status = __ATTR(esd_status, 0444, esd_status_show, NULL);
 
 OPLUS_DISP_U32_ATTR(dimlayer_bl_en, oplus_dimlayer_bl_en);
+/*
+ * Forward a color seed request to the panel.  Oplus userspace encodes the
+ * vivid/colorful/cinema modes as 100 + seed index (e.g. vivid = 102); panel
+ * drivers may map that to a calibration index and return it, so sysfs/ioctl
+ * readback matches the downstream kernel.  Panel callbacks return a negative
+ * error code on failure or a non-negative stored/readback seed value.
+ */
 static int oplus_display_apply_seed_mode(u32 val)
 {
 	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
 	void *priv = READ_ONCE(g_panel_priv);
 	int ret = 0;
 
-	WRITE_ONCE(oplus_seed_mode, val);
 	WRITE_ONCE(oplus_seed_set, true);
-	if (!desc || !desc->set_seed)
+	if (!desc || !desc->set_seed) {
+		WRITE_ONCE(oplus_seed_mode, val);
 		return 0;
+	}
 	mutex_lock(&oplus_hbm_hw_lock);
-	if ((!desc->is_prepared || desc->is_prepared(priv)) && !oplus_is_hbm_active())
+	if ((!desc->is_prepared || desc->is_prepared(priv)) &&
+	    !oplus_is_hbm_active()) {
 		ret = desc->set_seed(priv, val);
+		if (ret >= 0)
+			WRITE_ONCE(oplus_seed_mode, (u32)ret);
+		else
+			WRITE_ONCE(oplus_seed_mode, val);
+	} else {
+		WRITE_ONCE(oplus_seed_mode, val);
+	}
 	mutex_unlock(&oplus_hbm_hw_lock);
 	return ret;
 }
 
 static ssize_t seed_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
-{ return sysfs_emit(buf, "%u\n", READ_ONCE(oplus_seed_mode)); }
+{
+	return sysfs_emit(buf, "%u\n", READ_ONCE(oplus_seed_mode));
+}
 
 static ssize_t seed_store(struct kobject *kobj, struct kobj_attribute *attr,
 			  const char *buf, size_t count)
@@ -874,7 +912,8 @@ static long oplus_disp_ioctl(struct file *filp, unsigned int cmd, unsigned long 
 	switch (nr) {
 	case 0x03:
 		if (copy_from_user(&val, argp, sizeof(val))) return -EFAULT;
-		oplus_display_apply_seed_mode(val); return 0;
+		oplus_display_apply_seed_mode(val);
+		return 0;
 	case 0x04:
 		val = READ_ONCE(oplus_seed_mode);
 		return copy_to_user(argp, &val, sizeof(val)) ? -EFAULT : 0;
@@ -1011,6 +1050,43 @@ static long oplus_disp_ioctl(struct file *filp, unsigned int cmd, unsigned long 
 	}
 }
 
+/* Panel identity from DT, set by panel drivers before register_panel. */
+static const char *oplus_panel_version;
+static const char *oplus_panel_manufacture;
+
+void oplus_display_set_panel_identity(const char *version, const char *manufacture)
+{
+	WRITE_ONCE(oplus_panel_version, version);
+	WRITE_ONCE(oplus_panel_manufacture, manufacture);
+}
+EXPORT_SYMBOL_GPL(oplus_display_set_panel_identity);
+
+static int oplus_devinfo_lcd_show(struct seq_file *s, void *data)
+{
+	const struct oplus_display_panel_desc *desc = READ_ONCE(g_panel_desc);
+	const char *version = READ_ONCE(oplus_panel_version);
+	const char *manufacture = READ_ONCE(oplus_panel_manufacture);
+
+	/* DT overrides win; descriptor defaults are the fallback. */
+	if (version || (desc && desc->version))
+		seq_printf(s, "Device version:\t\t%s\n",
+			   version ?: desc->version);
+	if (manufacture || (desc && desc->manufacture))
+		seq_printf(s, "Device manufacture:\t\t%s\n",
+			   manufacture ?: desc->manufacture);
+	return 0;
+}
+
+static void oplus_display_create_devinfo_lcd(void)
+{
+	if (!oplus_devinfo_dir)
+		oplus_devinfo_dir = proc_mkdir("devinfo", NULL);
+	if (oplus_devinfo_dir && !oplus_devinfo_lcd)
+		oplus_devinfo_lcd = proc_create_single("lcd", 0444,
+						       oplus_devinfo_dir,
+						       oplus_devinfo_lcd_show);
+}
+
 static const struct file_operations oplus_disp_fops = {
 	.owner = THIS_MODULE,
 	.open = oplus_disp_open,
@@ -1033,6 +1109,8 @@ int oplus_display_register_panel(const struct oplus_display_panel_desc *desc, vo
 	WRITE_ONCE(g_panel_priv, priv);
 	WRITE_ONCE(g_panel_desc, desc);
 	WRITE_ONCE(oplus_current_fps, desc ? desc->fps : 120);
+
+	oplus_display_create_devinfo_lcd();
 
 	if (!oplus_disp_kobj) {
 		struct kobject *kobj = kobject_create_and_add("oplus_display", kernel_kobj);
@@ -1130,10 +1208,11 @@ int oplus_display_post_first_frame(void)
 		return 0;
 
 	ret = desc->post_first_frame(priv);
-	if (!ret && READ_ONCE(oplus_seed_set) && desc->set_seed) {
+	if (!ret) {
 		mutex_lock(&oplus_hbm_hw_lock);
-		if ((!desc->is_prepared || desc->is_prepared(priv)) && !oplus_is_hbm_active())
-			desc->set_seed(priv, READ_ONCE(oplus_seed_mode));
+		if ((!desc->is_prepared || desc->is_prepared(priv)) &&
+		    !oplus_is_hbm_active())
+			oplus_display_reapply_seed_locked(desc, priv);
 		mutex_unlock(&oplus_hbm_hw_lock);
 	}
 	return ret;

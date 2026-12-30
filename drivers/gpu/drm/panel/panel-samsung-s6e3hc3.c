@@ -44,6 +44,9 @@ struct samsung_s6e3hc3 {
 	u16 boot_splash_w;
 	u16 boot_splash_h;
 	u16 last_bl;
+	const char *panel_version;
+	const char *panel_manufacture;
+	const char *panel_display_name;
 };
 
 #define S6E3HC3_DEFAULT_BRIGHTNESS	400	/* Stock 20061 dtbo 0x190 */
@@ -359,7 +362,7 @@ static int s6e3hc3_ofp_set_seed(void *priv, u32 mode)
 	mutex_lock(&ctx->lock);
 	if (!ctx->prepared || ctx->hbm_active) {
 		mutex_unlock(&ctx->lock);
-		return 0;
+		return (int)mode;
 	}
 	dsi_ctx = (struct mipi_dsi_multi_context){ .dsi = ctx->dsi };
 	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
@@ -416,7 +419,7 @@ static int s6e3hc3_ofp_set_seed(void *priv, u32 mode)
 		break;
 	}
 	mutex_unlock(&ctx->lock);
-	return dsi_ctx.accum_err;
+	return dsi_ctx.accum_err < 0 ? dsi_ctx.accum_err : (int)mode;
 }
 
 static const struct oplus_display_panel_desc s6e3hc3_oplus_desc = {
@@ -982,6 +985,13 @@ static int samsung_s6e3hc3_probe(struct mipi_dsi_device *dsi)
 
 	ctx->dsi = dsi;
 	ctx->last_bl = S6E3HC3_DEFAULT_BRIGHTNESS;
+	of_property_read_string(dev->of_node, "oplus,mdss-dsi-vendor-name",
+				&ctx->panel_version);
+	of_property_read_string(dev->of_node, "oplus,mdss-dsi-manufacture",
+				&ctx->panel_manufacture);
+	of_property_read_string(dev->of_node, "oplus,sdm-panel-name",
+				&ctx->panel_display_name);
+	oplus_display_set_panel_identity(ctx->panel_version, ctx->panel_manufacture);
 	mutex_init(&ctx->lock);
 	mipi_dsi_set_drvdata(dsi, ctx);
 	oplus_display_register_panel(&s6e3hc3_oplus_desc, ctx);
