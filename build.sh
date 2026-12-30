@@ -177,6 +177,13 @@ cmd_core() {
       *) echo "error: unknown core option: $1" >&2; exit 2 ;;
     esac
   done
+  local verifier="$ROOT_DIR/tools/sm8250/verify_core.py"
+  local tree
+  mkdir -p "$KERNEL_OUT"
+  local lock_fd
+  exec {lock_fd}>"$KERNEL_OUT/.sm8250-core.lock"
+  flock -n "$lock_fd" || { echo "core output busy: $KERNEL_OUT" >&2; exit 1; }
+  tree="$(python3 -B "$verifier" "$KERNEL_OUT" --begin)"
   setup_toolchain
   verify_rust_toolchain
   echo "=== [1/4] Configure SM8250 6.18 (BUILD_MODE=$BUILD_MODE) ==="
@@ -211,6 +218,11 @@ cmd_core() {
   fi
   ls -lh "$KERNEL_OUT/arch/arm64/boot/Image"
   printf "Kernel release: %s\n" "$(cat "$KERNEL_OUT/include/config/kernel.release")"
+  if (( single_dtb )); then
+    python3 -B "$verifier" "$KERNEL_OUT" --single "$OPLUS_TARGET"
+  else
+    python3 -B "$verifier" "$KERNEL_OUT" --finish "$tree"
+  fi
 }
 
 cmd_image() {
