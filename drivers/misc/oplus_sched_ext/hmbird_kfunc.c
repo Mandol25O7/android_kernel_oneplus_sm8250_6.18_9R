@@ -112,7 +112,9 @@ static inline bool ops_cpu_valid(int cpu)
 
 __bpf_kfunc void hb_bpf_cpuperf_set(int cpu, u32 perf, unsigned int flags)
 {
+	struct update_util_data *data;
 	struct rq *rq;
+
 	if (!ops_cpu_valid(cpu)) {
 		HMBIRD_ERR("Invalid cpu[%d] from scx_bpf_update_freq", cpu);
 		return;
@@ -122,7 +124,9 @@ __bpf_kfunc void hb_bpf_cpuperf_set(int cpu, u32 perf, unsigned int flags)
 	rq->scx.cpuperf_target = perf;
 
 	rcu_read_lock_sched_notrace();
-	cpufreq_update_util(rq, flags);
+	data = rcu_dereference_sched(*per_cpu_ptr(&cpufreq_update_util_data, cpu));
+	if (data)
+		data->func(data, READ_ONCE(rq->clock), flags);
 	rcu_read_unlock_sched_notrace();
 }
 
@@ -235,6 +239,10 @@ __bpf_kfunc int hb_bpf_sched_setscheduler(struct task_struct *p, int policy, int
 
 __bpf_kfunc int hb_bpf_set_cpus_allowed_ptr(struct task_struct *p, const struct cpumask *new_mask)
 {
+	if (p == current && is_migration_disabled(p) &&
+	    !cpumask_test_cpu(task_cpu(p), new_mask))
+		return -EBUSY;
+
 	return set_cpus_allowed_ptr(p, new_mask);
 }
 
