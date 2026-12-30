@@ -61,10 +61,24 @@ SHN_UNDEF = 0
 SHN_ABS = 0xFFF1
 STB_GLOBAL = 1
 
-BOARD_TO_DEVICE = {
-    "kebab": {"device": "OnePlus8T", "project_id": 19805, "soc": "SM8250"},
-    "findx3": {"device": "OP4E5D", "project_id": 20061, "soc": "SM8250"},
-}
+TARGET_PROFILES_PATH = SCRIPT_DIR / "target_profiles.json"
+
+
+def _load_board_to_device() -> dict[str, dict[str, Any]]:
+    data = json.loads(TARGET_PROFILES_PATH.read_text(encoding="utf-8"))
+    out: dict[str, dict[str, Any]] = {}
+    for board, info in data.get("targets", {}).items():
+        if not info.get("dts_ready"):
+            continue
+        out[board] = {
+            "device": info.get("bundle_device") or info["device_model"],
+            "project_id": int(info["project_id"]),
+            "soc": "SM8250",
+        }
+    return out
+
+
+BOARD_TO_DEVICE = _load_board_to_device()
 
 # Explicit default list prevents sweeping in stale Wi-Fi/cfg80211 .ko files
 # left over from pre-builtin builds in out/vendor-modules-618/.
@@ -671,7 +685,7 @@ def _create_archive(bundle_dir: Path, out_dir: Path, bundle_id: str) -> tuple[Pa
 
 def build_bundle(args: argparse.Namespace) -> int:
     board_info = BOARD_TO_DEVICE[args.board]
-    device = board_info["device"]
+    device = args.device or board_info["device"]
     soc = board_info["soc"]
 
     boot_inputs: list[tuple[str, Path]] = []
@@ -899,7 +913,12 @@ def build_bundle(args: argparse.Namespace) -> int:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--verify-only", type=Path, help="Only self-check an existing bundle directory")
-    p.add_argument("--board", choices=sorted(BOARD_TO_DEVICE), default="kebab", help="Target SM8250 board")
+    default_board = os.environ.get("OPLUS_TARGET", "").strip() or "kebab"
+    if default_board not in BOARD_TO_DEVICE:
+        default_board = "kebab"
+    p.add_argument("--board", choices=sorted(BOARD_TO_DEVICE), default=default_board,
+                   help="Target SM8250 board (default: OPLUS_TARGET or kebab)")
+    p.add_argument("--device", help="Override manifest device code (default: from target_profiles.json)")
     p.add_argument("--bundle-id", help="Bundle ID (default: sm8250-<board>-6.18-<commit9>)")
     p.add_argument("--ksrc", default=str(DEFAULT_KSRC), help="Path to 6.18 kernel repo")
     p.add_argument("--kdir", default=str(DEFAULT_KDIR), help="Path to kernel O= build output")
@@ -931,7 +950,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         if args.verify_only:
-            expected_dev = BOARD_TO_DEVICE[args.board]["device"] if args.board else ""
+            expected_dev = args.device or (BOARD_TO_DEVICE[args.board]["device"] if args.board else "")
             report = verify_bundle(args.verify_only.resolve(), expected_device=expected_dev)
             for w in report["warnings"]:
                 print(f"WARN: {w}", file=sys.stderr)
