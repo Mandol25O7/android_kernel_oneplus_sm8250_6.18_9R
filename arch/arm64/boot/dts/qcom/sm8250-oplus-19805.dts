@@ -294,6 +294,7 @@
 		vio-supply = <&vreg_l1c_1p8>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&ts_int_active &ts_reset_active>;
+		wakeup-source;
 	};
 };
 
