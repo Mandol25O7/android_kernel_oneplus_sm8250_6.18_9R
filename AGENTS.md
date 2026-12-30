@@ -31,6 +31,10 @@ export BINDGEN="/path/to/bindgen"
 # 1. Core Image + multi-DTB handoff table (all registered targets)
 OPLUS_TARGET=kebab ./build.sh core
 
+# 1b. Incremental Image rebuild after C-only edits (NEVER run bare `make Image` —
+#     bypasses `rustavailable` and can silently strip CONFIG_RUST / CONFIG_ASHMEM)
+KERNEL_OUT="$PWD/out/core" ./build.sh image
+
 # 2. Out-of-tree modules (msm-vidc.ko + camera.ko)
 OPLUS_TARGET=kebab KDIR="$PWD/out/core" ./build.sh modules
 

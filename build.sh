@@ -21,6 +21,8 @@ Commands:
   dtb           Compile 6.18 SM8250 DTB(s) (--all or selected OPLUS_TARGET)
   core          Configure, embed multi-DTB handoff table, and build arm64 Image
                 Options: --single-dtb (embed only OPLUS_TARGET DTB)
+  image         Incremental arm64 Image rebuild reusing existing KERNEL_OUT/.config
+                (enforces rustavailable and pre/post CONFIG_RUST + CONFIG_ASHMEM gates)
   modules       Build out-of-tree modules under modules/ against KDIR
   pack-boot     Pack Boot v2 image from stock boot.img + built Image
   package-dlkm  Build 6.18.*-gated DLKM auto-loader zip bundle
@@ -211,6 +213,24 @@ cmd_core() {
   printf "Kernel release: %s\n" "$(cat "$KERNEL_OUT/include/config/kernel.release")"
 }
 
+cmd_image() {
+  setup_toolchain
+  [[ -f "$KERNEL_OUT/.config" ]] || {
+    echo "error: kernel config not found: $KERNEL_OUT/.config (run '$0 core' first)" >&2
+    exit 2
+  }
+  verify_rust_toolchain
+  verify_required_configs "$KERNEL_OUT/.config"
+  echo "=== Incremental arm64 Image rebuild (KERNEL_OUT=$KERNEL_OUT) ==="
+  make "${MAKE_ARGS[@]}" Image
+  verify_required_configs "$KERNEL_OUT/.config"
+  if [[ -f "$KERNEL_OUT/vmlinux.symvers" ]] && [[ ! -f "$KERNEL_OUT/Module.symvers" || "$KERNEL_OUT/vmlinux.symvers" -nt "$KERNEL_OUT/Module.symvers" ]]; then
+    cp -f "$KERNEL_OUT/vmlinux.symvers" "$KERNEL_OUT/Module.symvers"
+  fi
+  ls -lh "$KERNEL_OUT/arch/arm64/boot/Image"
+  printf "Kernel release: %s\n" "$(cat "$KERNEL_OUT/include/config/kernel.release")"
+}
+
 cmd_modules() {
   setup_toolchain
   [[ -f "$KDIR/.config" ]] || {
@@ -243,6 +263,7 @@ case "${1:-help}" in
   info) shift; cmd_info "$@" ;;
   dtb) shift; cmd_dtb "$@" ;;
   core) shift; cmd_core "$@" ;;
+  image) shift; cmd_image "$@" ;;
   modules) shift; cmd_modules "$@" ;;
   pack-boot) shift; cmd_pack_boot "$@" ;;
   package-dlkm) shift; cmd_package_dlkm "$@" ;;
