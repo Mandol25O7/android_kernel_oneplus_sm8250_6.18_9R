@@ -14,8 +14,11 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/regulator/consumer.h>
+#include <linux/pm_wakeup.h>
 #include <linux/sm8250_oplus_ofp.h>
+#include <linux/spinlock.h>
 #include <linux/unaligned.h>
+#include <linux/wait.h>
 #include <linux/workqueue.h>
 
 #include "synaptics-tcm-oncell-protocol.h"
@@ -47,6 +50,33 @@
 #define TCM_BUFFER_SIZE 4096
 #define TCM_MAX_CONFIG 1024
 
+#define TCM_DC_NO_DOZE 0x01
+#define TCM_DC_IN_WAKEUP_GESTURE_MODE 0x09
+#define TCM_DC_LIMIT_ENABLE 0x0b
+#define TCM_DC_REPORT_RATE 0xc6
+#define TCM_DC_SMOOTH_LEVEL 0xc9
+#define TCM_DC_SENSITIVE_LEVEL 0xca
+#define TCM_DC_GAME_MODE 0xcb
+#define TCM_DC_GESTURE_MASK 0xfe
+
+#define S3908_BUS_WAIT_MS 500
+#define S3908_WAKEUP_HOLD_MS 1000
+
+/* Firmware report interpreter opcodes from the vendor TCM protocol. */
+static const u8 s3908_normal_report_cfg[] = {
+	24, 8, /* active object count */
+	1,     /* foreach active object */
+	6, 4, 7, 4, 8, 16, 9, 16, /* slot, classification, x, y */
+	3, 0,  /* foreach end, report end */
+};
+
+static const u8 s3908_gesture_report_cfg[] = {
+	TCM_TOUCH_GESTURE_ID, 8,           /* 1 byte: lpwg_gesture */
+	TCM_TOUCH_GESTURE_INFO, 48,        /* 6 bytes: extra_gesture_info */
+	TCM_TOUCH_GESTURE_COORDINATE, 192, /* 24 bytes: 6 * (x16, y16) */
+	0,                                 /* report end */
+};
+
 
 struct s3908 {
 	struct i2c_client *client;
@@ -56,6 +86,10 @@ struct s3908 {
 	struct regulator_bulk_data supplies[2];
 	struct mutex lock;
 	struct work_struct recovery;
+	struct notifier_block ofp_nb;
+	wait_queue_head_t bus_wait;
+	spinlock_t gesture_lock;
+	struct s3908_gesture last_gesture;
 	u8 *rx;
 	u8 *tx;
 	u8 *scratch;
@@ -63,10 +97,16 @@ struct s3908 {
 	u8 code;
 	u8 command;
 	u8 firmware_mode;
-	u16 length, max_write, max_x, max_y, max_objects;
+	u16 length, max_write, max_x, max_y, max_objects, cfg_size;
 	bool identified;
 	bool stopping;
 	bool irq_stopped;
+	bool bus_ready;
+	bool screen_off;
+	bool in_gesture_mode;
+	bool suspended_in_gesture;
+	bool irq_wake_enabled;
+	bool ofp_registered;
 	u32 fod_area[4]; /* x_min, x_max, y_min, y_max in display coordinates */
 	u32 display_coords[2]; /* optional [width, height] for FOD coordinate scaling */
 };
@@ -95,23 +135,142 @@ static u32 g_tp_sensitive_level = 3;
 static u32 g_tp_limit_enable;
 static u32 g_tp_direction;
 static u32 g_tp_double_tap;
+static u32 g_tp_gesture_indep;
 static u32 g_tp_fp_enable = 1;
 static u16 g_tp_last_x, g_tp_last_y;
 static bool g_tp_fod_down;
 
 static int s3908_command(struct s3908 *ts, u8 cmd, const u8 *payload, size_t len);
+static int s3908_enter_gesture_mode_locked(struct s3908 *ts);
+
+static bool s3908_gesture_enabled(void)
+{
+	return (READ_ONCE(g_tp_double_tap) & 0x01) == 1;
+}
+
+static u16 s3908_gesture_state_to_mask(u32 state, u32 double_tap)
+{
+	u16 mask = 0;
+
+	if ((double_tap & 0x01) == 0)
+		return 0;
+
+	if (!state)
+		return double_tap == 3 ? (BIT(0) | BIT(13)) : BIT(0);
+
+	if (state & BIT(S3908_GESTURE_DOUBLE_TAP))
+		mask |= BIT(0);
+	if (state & BIT(S3908_GESTURE_DOWN_VEE))
+		mask |= BIT(1);
+	if (state & BIT(S3908_GESTURE_UP_VEE))
+		mask |= BIT(2);
+	if (state & BIT(S3908_GESTURE_LEFT_VEE))
+		mask |= BIT(3);
+	if (state & BIT(S3908_GESTURE_RIGHT_VEE))
+		mask |= BIT(4);
+	if (state & BIT(S3908_GESTURE_CIRCLE))
+		mask |= BIT(5);
+	if (state & BIT(S3908_GESTURE_DOUBLE_SWIPE))
+		mask |= BIT(6);
+	if (state & BIT(S3908_GESTURE_LEFT2RIGHT_SWIPE))
+		mask |= BIT(7);
+	if (state & BIT(S3908_GESTURE_RIGHT2LEFT_SWIPE))
+		mask |= BIT(8);
+	if (state & BIT(S3908_GESTURE_UP2DOWN_SWIPE))
+		mask |= BIT(9);
+	if (state & BIT(S3908_GESTURE_DOWN2UP_SWIPE))
+		mask |= BIT(10);
+	if (state & BIT(S3908_GESTURE_M))
+		mask |= BIT(11);
+	if (state & BIT(S3908_GESTURE_W))
+		mask |= BIT(12);
+	if (state & BIT(S3908_GESTURE_SINGLE_TAP))
+		mask |= BIT(13);
+	if (state & BIT(S3908_GESTURE_HEART))
+		mask |= BIT(14);
+	if (state & BIT(S3908_GESTURE_S))
+		mask |= BIT(15);
+
+	if (double_tap == 3)
+		mask |= BIT(13);
+
+	return mask;
+}
+
+static bool s3908_wait_bus_ready(struct s3908 *ts)
+{
+	if (!ts)
+		return false;
+	if (READ_ONCE(ts->bus_ready) && !READ_ONCE(ts->stopping))
+		return true;
+	wait_event_interruptible_timeout(ts->bus_wait,
+					 READ_ONCE(ts->bus_ready) || READ_ONCE(ts->stopping),
+					 msecs_to_jiffies(S3908_BUS_WAIT_MS));
+	return READ_ONCE(ts->bus_ready) && !READ_ONCE(ts->stopping);
+}
+
+static int s3908_set_dc_locked(struct s3908 *ts, u8 id, u16 val)
+{
+	u8 payload[3] = { id, val & 0xff, (val >> 8) & 0xff };
+
+	return s3908_command(ts, TCM_SET_DYNAMIC_CONFIG, payload, sizeof(payload));
+}
 
 static int s3908_set_dc(struct s3908 *ts, u8 id, u16 val)
 {
-	u8 payload[3] = { id, val & 0xff, (val >> 8) & 0xff };
 	int ret;
 
-	if (!ts || ts->stopping)
+	if (!ts || READ_ONCE(ts->stopping))
 		return -ENODEV;
+	if (!s3908_wait_bus_ready(ts))
+		return -EAGAIN;
 	mutex_lock(&ts->lock);
-	ret = s3908_command(ts, TCM_SET_DYNAMIC_CONFIG, payload, sizeof(payload));
+	if (ts->stopping || !READ_ONCE(ts->bus_ready)) {
+		mutex_unlock(&ts->lock);
+		return -EAGAIN;
+	}
+	ret = s3908_set_dc_locked(ts, id, val);
 	mutex_unlock(&ts->lock);
 	return ret;
+}
+
+static void s3908_sync_gesture_state(struct s3908 *ts)
+{
+	u16 mask;
+	int ret;
+
+	if (!ts || READ_ONCE(ts->stopping))
+		return;
+	if (!s3908_wait_bus_ready(ts))
+		return;
+
+	mutex_lock(&ts->lock);
+	if (ts->stopping || ts->irq_stopped || !READ_ONCE(ts->bus_ready) || !ts->screen_off)
+		goto out;
+
+	if (s3908_gesture_enabled()) {
+		if (!ts->in_gesture_mode) {
+			ret = s3908_enter_gesture_mode_locked(ts);
+			if (ret)
+				dev_warn(&ts->client->dev,
+					 "S3908 enter gesture mode failed: %d\n", ret);
+		} else {
+			mask = s3908_gesture_state_to_mask(READ_ONCE(g_tp_gesture_indep),
+							   READ_ONCE(g_tp_double_tap));
+			ret = s3908_set_dc_locked(ts, TCM_DC_GESTURE_MASK, mask);
+			if (ret)
+				dev_warn(&ts->client->dev,
+					 "S3908 update gesture mask %#x failed: %d\n",
+					 mask, ret);
+		}
+	} else if (ts->in_gesture_mode) {
+		ret = s3908_set_dc_locked(ts, TCM_DC_GESTURE_MASK, 0);
+		if (ret)
+			dev_warn(&ts->client->dev,
+				 "S3908 clear gesture mask failed: %d\n", ret);
+	}
+out:
+	mutex_unlock(&ts->lock);
 }
 
 static void s3908_tb_init_once(void)
@@ -198,23 +357,135 @@ static const struct proc_ops tp_##fname##_fops = { \
 	.proc_release = single_release, \
 }
 
-DEFINE_TP_PROC_U32(game_switch_enable, g_tp_game_switch, 0xc6, val ? 2 : 1);
-DEFINE_TP_PROC_U32(smooth_level, g_tp_smooth_level, 0xc9, (u16)val);
-DEFINE_TP_PROC_U32(sensitive_level, g_tp_sensitive_level, 0xca, (u16)val);
-DEFINE_TP_PROC_U32(oplus_tp_limit_enable, g_tp_limit_enable, 0x0b, (u16)val);
+DEFINE_TP_PROC_U32(game_switch_enable, g_tp_game_switch, TCM_DC_REPORT_RATE, val ? 2 : 1);
+DEFINE_TP_PROC_U32(smooth_level, g_tp_smooth_level, TCM_DC_SMOOTH_LEVEL, (u16)val);
+DEFINE_TP_PROC_U32(sensitive_level, g_tp_sensitive_level, TCM_DC_SENSITIVE_LEVEL, (u16)val);
+DEFINE_TP_PROC_U32(oplus_tp_limit_enable, g_tp_limit_enable, TCM_DC_LIMIT_ENABLE, (u16)val);
 DEFINE_TP_PROC_U32(oplus_tp_direction, g_tp_direction, 0, 0);
-DEFINE_TP_PROC_U32(double_tap_enable, g_tp_double_tap, 0, 0);
 DEFINE_TP_PROC_U32(fp_enable, g_tp_fp_enable, 0, 0);
+
+static int tp_double_tap_enable_show(struct seq_file *m, void *v)
+{
+	seq_printf(m, "%u\n", READ_ONCE(g_tp_double_tap));
+	return 0;
+}
+
+static int tp_double_tap_enable_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, tp_double_tap_enable_show, NULL);
+}
+
+static ssize_t tp_double_tap_enable_write(struct file *file, const char __user *buf,
+					  size_t count, loff_t *ppos)
+{
+	char kbuf[32];
+	u32 val = 0;
+
+	if (count >= sizeof(kbuf))
+		return -EINVAL;
+	if (copy_from_user(kbuf, buf, count))
+		return -EFAULT;
+	kbuf[count] = '\0';
+	if (kstrtou32(strim(kbuf), 0, &val))
+		return -EINVAL;
+	if (val > 3)
+		return count;
+	WRITE_ONCE(g_tp_double_tap, val);
+	s3908_sync_gesture_state(g_s3908_ts);
+	return count;
+}
+
+static const struct proc_ops tp_double_tap_enable_fops = {
+	.proc_open = tp_double_tap_enable_open,
+	.proc_read = seq_read,
+	.proc_write = tp_double_tap_enable_write,
+	.proc_lseek = seq_lseek,
+	.proc_release = single_release,
+};
+
+static int tp_double_tap_enable_indep_show(struct seq_file *m, void *v)
+{
+	seq_printf(m, "%x\n", READ_ONCE(g_tp_gesture_indep));
+	return 0;
+}
+
+static int tp_double_tap_enable_indep_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, tp_double_tap_enable_indep_show, NULL);
+}
+
+static ssize_t tp_double_tap_enable_indep_write(struct file *file, const char __user *buf,
+						size_t count, loff_t *ppos)
+{
+	char kbuf[32];
+	u32 val = 0;
+
+	if (count >= sizeof(kbuf))
+		return -EINVAL;
+	if (copy_from_user(kbuf, buf, count))
+		return -EFAULT;
+	kbuf[count] = '\0';
+	if (kstrtou32(strim(kbuf), 0, &val))
+		return -EINVAL;
+	WRITE_ONCE(g_tp_gesture_indep, val);
+	s3908_sync_gesture_state(g_s3908_ts);
+	return count;
+}
+
+static const struct proc_ops tp_double_tap_enable_indep_fops = {
+	.proc_open = tp_double_tap_enable_indep_open,
+	.proc_read = seq_read,
+	.proc_write = tp_double_tap_enable_indep_write,
+	.proc_lseek = seq_lseek,
+	.proc_release = single_release,
+};
+
+static int tp_gesture_support_show(struct seq_file *m, void *v)
+{
+	seq_puts(m, "0,\n");
+	return 0;
+}
+
+static int tp_gesture_support_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, tp_gesture_support_show, NULL);
+}
+
+static const struct proc_ops tp_gesture_support_fops = {
+	.proc_open = tp_gesture_support_open,
+	.proc_read = seq_read,
+	.proc_lseek = seq_lseek,
+	.proc_release = single_release,
+};
 
 static int tp_coordinate_show(struct seq_file *m, void *v)
 {
-	seq_printf(m, "0,%u:%u,0:0,0:0,0:0,0:0,0:0\n", g_tp_last_x, g_tp_last_y);
+	struct s3908 *ts = g_s3908_ts;
+	struct s3908_gesture g = { .clockwise = 2 };
+	unsigned long flags;
+
+	if (ts) {
+		spin_lock_irqsave(&ts->gesture_lock, flags);
+		g = ts->last_gesture;
+		spin_unlock_irqrestore(&ts->gesture_lock, flags);
+	}
+	seq_printf(m, "%u,%u:%u,%u:%u,%u:%u,%u:%u,%u:%u,%u:%u,%u,%u\n",
+		   g.type,
+		   g.points[0].x, g.points[0].y,
+		   g.points[1].x, g.points[1].y,
+		   g.points[2].x, g.points[2].y,
+		   g.points[3].x, g.points[3].y,
+		   g.points[4].x, g.points[4].y,
+		   g.points[5].x, g.points[5].y,
+		   g.clockwise, 0U);
 	return 0;
 }
+
 static int tp_coordinate_open(struct inode *inode, struct file *file)
 {
 	return single_open(file, tp_coordinate_show, NULL);
 }
+
 static const struct proc_ops tp_coordinate_fops = {
 	.proc_open = tp_coordinate_open,
 	.proc_read = seq_read,
@@ -236,8 +507,19 @@ static void s3908_tp_proc_init(struct s3908 *ts)
 	proc_create("oplus_tp_limit_enable", 0666, g_tp_proc_dir, &tp_oplus_tp_limit_enable_fops);
 	proc_create("oplus_tp_direction", 0666, g_tp_proc_dir, &tp_oplus_tp_direction_fops);
 	proc_create("double_tap_enable", 0666, g_tp_proc_dir, &tp_double_tap_enable_fops);
+	proc_create("double_tap_enable_indep", 0666, g_tp_proc_dir,
+		    &tp_double_tap_enable_indep_fops);
+	proc_create("gesture_support", 0666, g_tp_proc_dir, &tp_gesture_support_fops);
 	proc_create("fp_enable", 0666, g_tp_proc_dir, &tp_fp_enable_fops);
 	proc_create("coordinate", 0444, g_tp_proc_dir, &tp_coordinate_fops);
+}
+
+static void s3908_scale_point(const struct s3908 *ts, u16 *x, u16 *y)
+{
+	if (ts->display_coords[0] && ts->max_x)
+		*x = ((u32)(*x) * ts->display_coords[0]) / ((u32)ts->max_x + 1);
+	if (ts->display_coords[1] && ts->max_y)
+		*y = ((u32)(*y) * ts->display_coords[1]) / ((u32)ts->max_y + 1);
 }
 
 static int s3908_recv(struct s3908 *ts)
@@ -466,17 +748,101 @@ static void s3908_release_contacts(struct s3908 *ts)
 	s3908_tb_kick();
 }
 
-static int s3908_configure(struct s3908 *ts)
+static int s3908_set_report_config_locked(struct s3908 *ts, const u8 *cfg, size_t cfg_len)
 {
-	/* Firmware report interpreter opcodes from the vendor TCM protocol. */
-	static const u8 config[] = {
-		24, 8, /* active object count */
-		1,     /* foreach active object */
-		6, 4, 7, 4, 8, 16, 9, 16, /* slot, classification, x, y */
-		3, 0,  /* foreach end, report end */
-	};
 	u8 *report_config;
 	u8 report = TCM_TOUCH_REPORT;
+	int ret;
+
+	if (!ts->cfg_size || ts->cfg_size < cfg_len || ts->cfg_size > TCM_MAX_CONFIG)
+		return -EINVAL;
+
+	report_config = kzalloc(ts->cfg_size, GFP_KERNEL);
+	if (!report_config)
+		return -ENOMEM;
+	memcpy(report_config, cfg, cfg_len);
+
+	ret = s3908_command(ts, TCM_DISABLE_REPORT, &report, 1);
+	if (ret) {
+		kfree(report_config);
+		return ret;
+	}
+	ret = s3908_command(ts, TCM_SET_REPORT_CONFIG, report_config, ts->cfg_size);
+	kfree(report_config);
+	if (ret)
+		return ret;
+	ret = s3908_command(ts, TCM_GET_REPORT_CONFIG, NULL, 0);
+	if (ret)
+		return ret;
+	if (ts->length < cfg_len || memcmp(ts->rx + 4, cfg, cfg_len)) {
+		dev_err(&ts->client->dev, "TCM report configuration readback mismatch\n");
+		return -EPROTO;
+	}
+	ts->read_size = TCM_MIN_READ_SIZE;
+	return s3908_command(ts, TCM_ENABLE_REPORT, &report, 1);
+}
+
+static void s3908_apply_normal_dc_locked(struct s3908 *ts)
+{
+	const struct {
+		u8 id;
+		u16 val;
+		const char *name;
+	} dc_cfg[] = {
+		{ TCM_DC_NO_DOZE, 1, "no_doze" },
+		{ TCM_DC_REPORT_RATE, READ_ONCE(g_tp_game_switch) ? 2 : 1, "report_rate" },
+		{ TCM_DC_GAME_MODE, READ_ONCE(g_tp_game_switch) ? 1 : 0, "game_mode" },
+	};
+	int d;
+
+	for (d = 0; d < ARRAY_SIZE(dc_cfg); d++) {
+		int dret = s3908_set_dc_locked(ts, dc_cfg[d].id, dc_cfg[d].val);
+
+		dev_info(&ts->client->dev, "S3908 DC %s (0x%02x=%u): ret=%d\n",
+			 dc_cfg[d].name, dc_cfg[d].id, dc_cfg[d].val, dret);
+	}
+}
+
+static int s3908_enter_gesture_mode_locked(struct s3908 *ts)
+{
+	u16 mask = s3908_gesture_state_to_mask(READ_ONCE(g_tp_gesture_indep),
+					       READ_ONCE(g_tp_double_tap));
+	int ret;
+
+	ret = s3908_set_report_config_locked(ts, s3908_gesture_report_cfg,
+					     sizeof(s3908_gesture_report_cfg));
+	if (ret)
+		return ret;
+	ret = s3908_set_dc_locked(ts, TCM_DC_IN_WAKEUP_GESTURE_MODE, 1);
+	if (ret)
+		return ret;
+	ret = s3908_set_dc_locked(ts, TCM_DC_GESTURE_MASK, mask);
+	if (ret)
+		return ret;
+	ts->in_gesture_mode = true;
+	dev_info(&ts->client->dev, "S3908 entered LPWG gesture mode (mask=%#x)\n", mask);
+	return 0;
+}
+
+static int s3908_exit_gesture_mode_locked(struct s3908 *ts)
+{
+	int ret;
+
+	ret = s3908_set_dc_locked(ts, TCM_DC_IN_WAKEUP_GESTURE_MODE, 0);
+	if (ret)
+		return ret;
+	ret = s3908_set_report_config_locked(ts, s3908_normal_report_cfg,
+					     sizeof(s3908_normal_report_cfg));
+	if (ret)
+		return ret;
+	ts->in_gesture_mode = false;
+	s3908_apply_normal_dc_locked(ts);
+	dev_info(&ts->client->dev, "S3908 exited LPWG gesture mode\n");
+	return 0;
+}
+
+static int s3908_configure(struct s3908 *ts)
+{
 	u16 cfg_size, x, y, objects, status;
 	int ret, i;
 
@@ -510,60 +876,26 @@ static int s3908_configure(struct s3908 *ts)
 	y = get_unaligned_le16(ts->rx + 4 + 34);
 	objects = get_unaligned_le16(ts->rx + 4 + 36);
 	if (!x || !y || !objects || objects > S3908_MAX_CONTACTS ||
-	    cfg_size < sizeof(config) || cfg_size > TCM_MAX_CONFIG ||
-	    get_unaligned_le16(ts->rx + 4 + 14) < 1 + objects * 5)
+	    cfg_size < sizeof(s3908_normal_report_cfg) ||
+	    cfg_size < sizeof(s3908_gesture_report_cfg) ||
+	    cfg_size > TCM_MAX_CONFIG ||
+	    get_unaligned_le16(ts->rx + 4 + 14) < max_t(unsigned int, 1 + objects * 5,
+							S3908_GESTURE_REPORT_MIN_LEN))
 		return -EPROTO;
 	if (ts->input && (x != ts->max_x || y != ts->max_y || objects != ts->max_objects))
 		return -EINVAL;
 	ts->max_x = x;
 	ts->max_y = y;
 	ts->max_objects = objects;
-	report_config = kzalloc(cfg_size, GFP_KERNEL);
-	if (!report_config)
-		return -ENOMEM;
-	memcpy(report_config, config, sizeof(config));
-	ret = s3908_command(ts, TCM_DISABLE_REPORT, &report, 1);
-	if (ret) {
-		kfree(report_config);
-		return ret;
-	}
-	ret = s3908_command(ts, TCM_SET_REPORT_CONFIG, report_config, cfg_size);
-	kfree(report_config);
-	if (ret)
-		return ret;
-	ret = s3908_command(ts, TCM_GET_REPORT_CONFIG, NULL, 0);
-	if (ret)
-		return ret;
-	if (ts->length < sizeof(config) ||
-	    memcmp(ts->rx + 4, config, sizeof(config))) {
-		dev_err(&ts->client->dev, "TCM report configuration readback mismatch\n");
-		return -EPROTO;
-	}
-	ret = s3908_command(ts, TCM_ENABLE_REPORT, &report, 1);
+	ts->cfg_size = cfg_size;
+	ts->in_gesture_mode = false;
+
+	ret = s3908_set_report_config_locked(ts, s3908_normal_report_cfg,
+					     sizeof(s3908_normal_report_cfg));
 	if (ret)
 		return ret;
 
-	/* SM8250 S3908: disable doze sleep & enable high report rate (600 Hz) */
-	{
-		static const struct { u8 id; u16 val; const char *name; } dc_cfg[] = {
-			{ 0x01, 1, "no_doze" },
-			{ 0xc6, 2, "report_rate_600hz" },
-			{ 0xcb, 1, "game_mode" },
-		};
-		int d;
-
-		for (d = 0; d < ARRAY_SIZE(dc_cfg); d++) {
-			u8 payload[3] = {
-				dc_cfg[d].id,
-				dc_cfg[d].val & 0xff,
-				(dc_cfg[d].val >> 8) & 0xff,
-			};
-			int dret = s3908_command(ts, TCM_SET_DYNAMIC_CONFIG,
-						 payload, sizeof(payload));
-			dev_info(&ts->client->dev, "S3908 DC %s (0x%02x=%u): ret=%d\n",
-				 dc_cfg[d].name, dc_cfg[d].id, dc_cfg[d].val, dret);
-		}
-	}
+	s3908_apply_normal_dc_locked(ts);
 	s3908_tp_proc_init(ts);
 	return 0;
 }
@@ -574,6 +906,7 @@ static void s3908_reset(struct s3908 *ts)
 	ts->max_write = 0;
 	ts->firmware_mode = 0;
 	ts->identified = false;
+	ts->in_gesture_mode = false;
 	gpiod_set_value_cansleep(ts->reset, 1); /* logical assert, physical low */
 	msleep(10);
 	gpiod_set_value_cansleep(ts->reset, 0);
@@ -595,19 +928,113 @@ static void s3908_recover(struct work_struct *work)
 		dev_err(&ts->client->dev, "TCM recovery failed: %d\n", ret);
 		goto out;
 	}
+	if (ts->screen_off && s3908_gesture_enabled()) {
+		ret = s3908_enter_gesture_mode_locked(ts);
+		if (ret)
+			dev_warn(&ts->client->dev,
+				 "TCM recovery gesture re-arm failed: %d\n", ret);
+	}
 	ts->irq_stopped = false;
 	enable_irq(ts->client->irq);
 out:
 	mutex_unlock(&ts->lock);
 }
 
+static int s3908_ofp_notifier(struct notifier_block *nb, unsigned long event, void *data)
+{
+	struct s3908 *ts = container_of(nb, struct s3908, ofp_nb);
+	int ret;
+
+	if (event != SM8250_OFP_SCR_OFF && event != SM8250_OFP_SCR_ON)
+		return NOTIFY_OK;
+
+	s3908_wait_bus_ready(ts);
+
+	mutex_lock(&ts->lock);
+	if (event == SM8250_OFP_SCR_OFF) {
+		ts->screen_off = true;
+		s3908_release_contacts(ts);
+		if (!ts->stopping && !ts->irq_stopped && READ_ONCE(ts->bus_ready) &&
+		    s3908_gesture_enabled() && !ts->in_gesture_mode) {
+			ret = s3908_enter_gesture_mode_locked(ts);
+			if (ret)
+				dev_warn(&ts->client->dev,
+					 "S3908 SCR_OFF enter gesture failed: %d\n", ret);
+		}
+	} else {
+		ts->screen_off = false;
+		if (!ts->stopping && !ts->irq_stopped && READ_ONCE(ts->bus_ready) && ts->in_gesture_mode) {
+			ret = s3908_exit_gesture_mode_locked(ts);
+			if (ret) {
+				dev_warn(&ts->client->dev,
+					 "S3908 SCR_ON exit gesture failed (%d), resetting\n",
+					 ret);
+				s3908_reset(ts);
+				ret = s3908_configure(ts);
+				if (ret)
+					dev_err(&ts->client->dev,
+						"S3908 SCR_ON reconfigure failed: %d\n", ret);
+			}
+		}
+	}
+	mutex_unlock(&ts->lock);
+	return NOTIFY_OK;
+}
+
+static void s3908_handle_gesture_report_locked(struct s3908 *ts, struct s3908_gesture *gest)
+{
+	unsigned long flags;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(gest->points); i++)
+		s3908_scale_point(ts, &gest->points[i].x, &gest->points[i].y);
+
+	pm_wakeup_event(&ts->client->dev, S3908_WAKEUP_HOLD_MS);
+
+	if (gest->type == S3908_GESTURE_FP_DOWN || gest->type == S3908_GESTURE_FP_UP) {
+		bool down = gest->type == S3908_GESTURE_FP_DOWN;
+		struct fp_underscreen_info fp_info = {
+			.touch_state = down ? 1 : 0,
+			.area_rate = down ? 50 : 0,
+			.x = gest->points[0].x,
+			.y = gest->points[0].y,
+		};
+
+		g_tp_fod_down = down;
+		opticalfp_irq_handler(&fp_info);
+		return;
+	}
+
+	spin_lock_irqsave(&ts->gesture_lock, flags);
+	ts->last_gesture = *gest;
+	spin_unlock_irqrestore(&ts->gesture_lock, flags);
+
+	if (ts->input) {
+		input_report_key(ts->input, KEY_F4, 1);
+		input_sync(ts->input);
+		input_report_key(ts->input, KEY_F4, 0);
+		input_sync(ts->input);
+	}
+	dev_info(&ts->client->dev, "S3908 LPWG gesture: raw=%#x type=%u pt=(%u,%u)\n",
+		 gest->raw_id, gest->type, gest->points[0].x, gest->points[0].y);
+}
+
 static irqreturn_t s3908_irq(int irq, void *data)
 {
 	struct s3908 *ts = data;
 	struct s3908_contact contacts[S3908_MAX_CONTACTS];
+	struct s3908_gesture gest;
 	int ret, i;
 
+	if (!READ_ONCE(ts->bus_ready)) {
+		pm_wakeup_event(&ts->client->dev, S3908_WAKEUP_HOLD_MS);
+		if (!s3908_wait_bus_ready(ts))
+			return IRQ_HANDLED;
+	}
+
 	mutex_lock(&ts->lock);
+	if (ts->stopping || !READ_ONCE(ts->bus_ready))
+		goto out;
 	ret = s3908_recv(ts);
 	if (ret == -EAGAIN)
 		goto out;
@@ -615,8 +1042,18 @@ static irqreturn_t s3908_irq(int irq, void *data)
 		goto recover;
 	if (ts->code != TCM_TOUCH_REPORT)
 		goto out;
+
+	if (ts->in_gesture_mode) {
+		ret = s3908_decode_gesture(ts->rx + 4, ts->length, &gest);
+		if (ret < 0)
+			goto recover;
+		if (ret > 0)
+			s3908_handle_gesture_report_locked(ts, &gest);
+		goto out;
+	}
+
 	ret = s3908_decode_contacts(ts->rx + 4, ts->length, ts->max_objects,
-				     ts->max_x, ts->max_y, contacts);
+				    ts->max_x, ts->max_y, contacts);
 	if (ret < 0)
 		goto recover;
 	{
@@ -634,12 +1071,7 @@ static irqreturn_t s3908_irq(int irq, void *data)
 				u16 fy = c->y;
 
 				touchscreen_report_pos(ts->input, &ts->prop, c->x, c->y, true);
-				if (ts->display_coords[0] && ts->max_x)
-					fx = ((u32)c->x * ts->display_coords[0]) /
-					     ((u32)ts->max_x + 1);
-				if (ts->display_coords[1] && ts->max_y)
-					fy = ((u32)c->y * ts->display_coords[1]) /
-					     ((u32)ts->max_y + 1);
+				s3908_scale_point(ts, &fx, &fy);
 				g_tp_last_x = fx;
 				g_tp_last_y = fy;
 				if (READ_ONCE(g_tp_fp_enable) &&
@@ -722,6 +1154,10 @@ static int s3908_probe(struct i2c_client *client)
 	of_property_read_u32_array(dev->of_node, "oplus,display-coords",
 				   ts->display_coords, 2);
 	mutex_init(&ts->lock);
+	spin_lock_init(&ts->gesture_lock);
+	init_waitqueue_head(&ts->bus_wait);
+	ts->bus_ready = true;
+	ts->last_gesture.clockwise = 2;
 	INIT_WORK(&ts->recovery, s3908_recover);
 	i2c_set_clientdata(client, ts);
 	ts->supplies[0].supply = "vdd";
@@ -767,6 +1203,7 @@ static int s3908_probe(struct i2c_client *client)
 		return -ENOMEM;
 	input->name = "Synaptics S3908";
 	input->id.bustype = BUS_I2C;
+	input_set_capability(input, EV_KEY, KEY_F4);
 	input_set_abs_params(input, ABS_MT_POSITION_X, 0, ts->max_x, 0, 0);
 	input_set_abs_params(input, ABS_MT_POSITION_Y, 0, ts->max_y, 0, 0);
 	touchscreen_parse_properties(input, true, &ts->prop);
@@ -787,8 +1224,11 @@ static int s3908_probe(struct i2c_client *client)
 	trace_s3908_probe_stage("request-irq", ret, client->irq, 0, 0, 0, 0);
 	if (ret)
 		return dev_err_probe(dev, ret, "touch IRQ\n");
-	dev_info(dev, "TCM application ready: %ux%u, %u contacts\n",
-		 ts->max_x, ts->max_y, ts->max_objects);
+	ts->ofp_nb.notifier_call = s3908_ofp_notifier;
+	if (!sm8250_ofp_register_client(&ts->ofp_nb))
+		ts->ofp_registered = true;
+	dev_info(dev, "TCM application ready: %ux%u, %u contacts, wakeup=%u\n",
+		 ts->max_x, ts->max_y, ts->max_objects, device_can_wakeup(dev));
 	return 0;
 }
 
@@ -796,11 +1236,23 @@ static void s3908_remove(struct i2c_client *client)
 {
 	struct s3908 *ts = i2c_get_clientdata(client);
 
+	if (ts->ofp_registered) {
+		sm8250_ofp_unregister_client(&ts->ofp_nb);
+		ts->ofp_registered = false;
+	}
 	mutex_lock(&ts->lock);
-	ts->stopping = true;
+	WRITE_ONCE(ts->stopping, true);
+	WRITE_ONCE(ts->bus_ready, false);
+	if (ts->irq_wake_enabled) {
+		disable_irq_wake(client->irq);
+		ts->irq_wake_enabled = false;
+	}
 	mutex_unlock(&ts->lock);
+	wake_up_all(&ts->bus_wait);
 	disable_irq(client->irq);
 	cancel_work_sync(&ts->recovery);
+	if (g_s3908_ts == ts)
+		g_s3908_ts = NULL;
 }
 
 static int s3908_suspend(struct device *dev)
@@ -808,13 +1260,24 @@ static int s3908_suspend(struct device *dev)
 	struct s3908 *ts = dev_get_drvdata(dev);
 
 	mutex_lock(&ts->lock);
-	ts->stopping = true;
+	WRITE_ONCE(ts->bus_ready, false);
+	if (ts->in_gesture_mode && device_may_wakeup(dev) && !ts->irq_stopped) {
+		if (!enable_irq_wake(ts->client->irq))
+			ts->irq_wake_enabled = true;
+		ts->suspended_in_gesture = true;
+		mutex_unlock(&ts->lock);
+		return 0;
+	}
+	WRITE_ONCE(ts->stopping, true);
 	mutex_unlock(&ts->lock);
+	wake_up_all(&ts->bus_wait);
 	disable_irq(ts->client->irq);
 	cancel_work_sync(&ts->recovery);
 	mutex_lock(&ts->lock);
 	s3908_release_contacts(ts);
 	gpiod_set_value_cansleep(ts->reset, 1);
+	ts->in_gesture_mode = false;
+	ts->suspended_in_gesture = false;
 	mutex_unlock(&ts->lock);
 	return 0;
 }
@@ -825,14 +1288,32 @@ static int s3908_resume(struct device *dev)
 	int ret;
 
 	mutex_lock(&ts->lock);
+	if (ts->suspended_in_gesture) {
+		if (ts->irq_wake_enabled) {
+			disable_irq_wake(ts->client->irq);
+			ts->irq_wake_enabled = false;
+		}
+		ts->suspended_in_gesture = false;
+		WRITE_ONCE(ts->bus_ready, true);
+		mutex_unlock(&ts->lock);
+		wake_up_all(&ts->bus_wait);
+		return 0;
+	}
 	s3908_reset(ts);
 	ret = s3908_configure(ts);
 	if (!ret) {
+		if (ts->screen_off && s3908_gesture_enabled()) {
+			int gret = s3908_enter_gesture_mode_locked(ts);
+
+			if (gret)
+				dev_warn(dev, "S3908 resume gesture re-arm failed: %d\n", gret);
+		}
 		if (ts->irq_stopped) {
 			ts->irq_stopped = false;
 			enable_irq(ts->client->irq);
 		}
-		ts->stopping = false;
+		WRITE_ONCE(ts->stopping, false);
+		WRITE_ONCE(ts->bus_ready, true);
 	}
 	mutex_unlock(&ts->lock);
 	/* Balance the suspend reference even on error; retain the fault reference. */
@@ -845,6 +1326,7 @@ static int s3908_resume(struct device *dev)
 		mutex_unlock(&ts->lock);
 	}
 	enable_irq(ts->client->irq);
+	wake_up_all(&ts->bus_wait);
 	return ret;
 }
 
