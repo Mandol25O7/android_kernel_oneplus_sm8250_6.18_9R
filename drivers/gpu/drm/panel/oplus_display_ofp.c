@@ -13,6 +13,7 @@
 #include <linux/proc_fs.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/oplus_devinfo.h>
 #include <linux/mutex.h>
 #include <linux/seq_file.h>
 #include <linux/sm8250_oplus_ofp.h>
@@ -1080,7 +1081,7 @@ static int oplus_devinfo_lcd_show(struct seq_file *s, void *data)
 static void oplus_display_create_devinfo_lcd(void)
 {
 	if (!oplus_devinfo_dir)
-		oplus_devinfo_dir = proc_mkdir("devinfo", NULL);
+		oplus_devinfo_dir = oplus_devinfo_get_dir() ?: proc_mkdir("devinfo", NULL);
 	if (oplus_devinfo_dir && !oplus_devinfo_lcd)
 		oplus_devinfo_lcd = proc_create_single("lcd", 0444,
 						       oplus_devinfo_dir,
