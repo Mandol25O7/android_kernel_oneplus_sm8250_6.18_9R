@@ -6,6 +6,7 @@
 #define _HMBIRD_II_FREQGOV_H_
 
 #include <linux/cpufreq.h>
+#include <linux/irq_work.h>
 #include <linux/kthread.h>
 #include <uapi/linux/sched/types.h>
 #include "hmbird_II_bpf.h"
@@ -45,6 +46,7 @@ struct hmbird_gov_policy {
 	unsigned int		next_freq;
 	unsigned int		next_raw_freq;
 	/* The next fields are only needed if fast switch cannot be used: */
+	struct irq_work		irq_work;
 	struct kthread_work	work;
 	struct mutex		work_lock;
 	struct kthread_worker	worker;

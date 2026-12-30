@@ -63,11 +63,28 @@ static void hmbird_gov_work(struct kthread_work *work)
 	 */
 	raw_spin_lock_irqsave(&hg_policy->update_lock, flags);
 	freq = hg_policy->next_freq;
+	hg_policy->work_in_progress = false;
 	raw_spin_unlock_irqrestore(&hg_policy->update_lock, flags);
 
 	mutex_lock(&hg_policy->work_lock);
 	__cpufreq_driver_target(hg_policy->policy, freq, CPUFREQ_RELATION_L);
 	mutex_unlock(&hg_policy->work_lock);
+}
+
+static void hmbird_gov_irq_work(struct irq_work *irq_work)
+{
+	struct hmbird_gov_policy *hg_policy =
+		container_of(irq_work, struct hmbird_gov_policy, irq_work);
+
+	kthread_queue_work(&hg_policy->worker, &hg_policy->work);
+}
+
+static void hmbird_gov_deferred_update(struct hmbird_gov_policy *hg_policy)
+{
+	if (!hg_policy->work_in_progress) {
+		hg_policy->work_in_progress = true;
+		irq_work_queue(&hg_policy->irq_work);
+	}
 }
 
 #define DIV64_U64_ROUNDUP(X, Y) div64_u64((X) + (Y - 1), Y)
@@ -243,7 +260,7 @@ void hmbird_gov_update_cpufreq(struct cpufreq_policy *policy, u32 perf)
 	if (policy->fast_switch_enabled)
 		cpufreq_driver_fast_switch(policy, next_f);
 	else
-		kthread_queue_work(&hg_policy->worker, &hg_policy->work);
+		hmbird_gov_deferred_update(hg_policy);
 
 unlock:
 	raw_spin_unlock_irqrestore(&hg_policy->update_lock, irq_flags);
@@ -267,7 +284,7 @@ void hmbird_gov_update_soft_limit_cpufreq(struct hmbird_gov_policy *hg_policy)
 	if (policy->fast_switch_enabled)
 		cpufreq_driver_fast_switch(policy, next_f);
 	else
-		kthread_queue_work(&hg_policy->worker, &hg_policy->work);
+		hmbird_gov_deferred_update(hg_policy);
 	trace_hmbird_freq_update(policy->cpu, HMBIRD_CPUFREQ_SOFTLIMIT_FLAG);
 unlock:
 	raw_spin_unlock_irqrestore(&hg_policy->update_lock, irq_flags);
@@ -697,7 +714,18 @@ clear:
 static int hmbird_gov_kthread_create(struct hmbird_gov_policy *hg_policy)
 {
 	struct task_struct *thread;
+	struct sched_attr attr = {
+		.size		= sizeof(struct sched_attr),
+		.sched_policy	= SCHED_DEADLINE,
+		.sched_flags	= SCHED_FLAG_SUGOV,
+		.sched_nice	= 0,
+		.sched_priority	= 0,
+		.sched_runtime	= NSEC_PER_MSEC,
+		.sched_deadline	= 10 * NSEC_PER_MSEC,
+		.sched_period	= 10 * NSEC_PER_MSEC,
+	};
 	struct cpufreq_policy *policy = hg_policy->policy;
+	int ret;
 
 	/* kthread only required for slow path */
 	if (policy->fast_switch_enabled)
@@ -713,12 +741,20 @@ static int hmbird_gov_kthread_create(struct hmbird_gov_policy *hg_policy)
 		return PTR_ERR(thread);
 	}
 
-	/*
-	 * if hmbird gov kthread work, set SCHED_DEADLINE
-	 */
+	ret = sched_setattr_nocheck(thread, &attr);
+	if (ret) {
+		kthread_stop(thread);
+		pr_warn("%s: failed to set SCHED_DEADLINE: %d\n", __func__, ret);
+		return ret;
+	}
 
 	hg_policy->thread = thread;
-	kthread_bind_mask(thread, policy->related_cpus);
+	if (policy->dvfs_possible_from_any_cpu)
+		set_cpus_allowed_ptr(thread, policy->related_cpus);
+	else
+		kthread_bind_mask(thread, policy->related_cpus);
+
+	init_irq_work(&hg_policy->irq_work, hmbird_gov_irq_work);
 	mutex_init(&hg_policy->work_lock);
 
 	wake_up_process(thread);
@@ -732,6 +768,7 @@ static void hmbird_gov_kthread_stop(struct hmbird_gov_policy *hg_policy)
 	if (hg_policy->policy->fast_switch_enabled)
 		return;
 
+	irq_work_sync(&hg_policy->irq_work);
 	kthread_flush_worker(&hg_policy->worker);
 	kthread_stop(hg_policy->thread);
 	mutex_destroy(&hg_policy->work_lock);
@@ -953,7 +990,10 @@ static void hmbird_gov_stop(struct cpufreq_policy *policy)
 	for_each_cpu(cpu, policy->cpus)
 		cpufreq_remove_update_util_hook(cpu);
 
+	synchronize_rcu();
+
 	if (!policy->fast_switch_enabled) {
+		irq_work_sync(&hg_policy->irq_work);
 		kthread_cancel_work_sync(&hg_policy->work);
 	}
 
@@ -964,7 +1004,6 @@ static void hmbird_gov_stop(struct cpufreq_policy *policy)
 	cluster_id = hmbird_cpu_cluster_id(cpu);
 	if (hmbird_gov_cluster_valid(cluster_id))
 		WRITE_ONCE(gov_flag[cluster_id], 0);
-	synchronize_rcu();
 	gov_sw_update(hmbird_gov_state_mask());
 	pr_info("hmbird_II_freqgov: stop cluster[%d] cluster_id[%d] gov\n", cpu, cluster_id);
 	if (unlikely(hmbird_debug & HMBIRD_DEBUG_SYSTRACE))
