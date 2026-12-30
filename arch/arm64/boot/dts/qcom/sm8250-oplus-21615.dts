@@ -1,0 +1,606 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Realme GT Master Explorer (RMX3366 / rivena, Project 21615, SM8250)
+ * Linux 6.18 board DTS; peripherals are being brought up incrementally.
+ */
+
+/dts-v1/;
+
+#include "sm8250-oplus-common.dtsi"
+#include "pm8009.dtsi"
+
+/ {
+	model = "Realme GT Master Explorer (rivena, RMX3366, 21615)";
+	compatible = "realme,rmx3366", "qcom,sm8250";
+
+	oplus,dtsi_no = <21615>;
+	oplus,project-id = <21615>;
+
+reserved-memory {
+	removed_mem: memory@80b00000 {
+		reg = <0x0 0x80b00000 0x0 0xcd00000>;
+		no-map;
+	};
+
+	camera_mem: memory@8dc00000 {
+		reg = <0x0 0x8dc00000 0x0 0x500000>;
+		no-map;
+	};
+
+	wlan_mem: memory@8e100000 {
+		reg = <0x0 0x8e100000 0x0 0x100000>;
+		no-map;
+	};
+
+	ipa_fw_mem: memory@8e200000 {
+		reg = <0x0 0x8e200000 0x0 0x10000>;
+		no-map;
+	};
+
+	ipa_gsi_mem: memory@8e210000 {
+		reg = <0x0 0x8e210000 0x0 0xa000>;
+		no-map;
+	};
+
+	gpu_mem: memory@8e21a000 {
+		reg = <0x0 0x8e21a000 0x0 0x2000>;
+		no-map;
+	};
+
+	npu_mem: memory@8e300000 {
+		reg = <0x0 0x8e300000 0x0 0x500000>;
+		no-map;
+	};
+
+	video_mem: memory@8e800000 {
+		reg = <0x0 0x8e800000 0x0 0x500000>;
+		no-map;
+	};
+
+	cvp_mem: memory@8ed00000 {
+		reg = <0x0 0x8ed00000 0x0 0x500000>;
+		no-map;
+	};
+
+	cdsp_mem: memory@8f200000 {
+		reg = <0x0 0x8f200000 0x0 0x1400000>;
+		no-map;
+	};
+
+	slpi_mem: memory@90600000 {
+		reg = <0x0 0x90600000 0x0 0x1500000>;
+		no-map;
+	};
+
+	adsp_mem: memory@91b00000 {
+		reg = <0x0 0x91b00000 0x0 0x2500000>;
+		no-map;
+	};
+
+	spss_mem: memory@94000000 {
+		reg = <0x0 0x94000000 0x0 0x100000>;
+		no-map;
+	};
+
+	cdsp_secure_heap: memory@94100000 {
+		reg = <0x0 0x94100000 0x0 0x4600000>;
+		no-map;
+	};
+
+	cont_splash_mem: memory@9c000000 {
+		reg = <0x0 0x9c000000 0x0 0x2300000>;
+		no-map;
+	};
+
+	dfps_data_mem: memory@9e300000 {
+		reg = <0x0 0x9e300000 0x0 0x100000>;
+		no-map;
+	};
+
+	kboot_uboot_logmem: memory@9fe00000 {
+		reg = <0x0 0x9fe00000 0x0 0x200000>;
+		no-map;
+	};
+
+	ramoops@b0000000 {
+		compatible = "ramoops";
+		reg = <0x0 0xb0000000 0x0 0x400000>;
+		record-size = <0x40000>;
+		console-size = <0x40000>;
+		ftrace-size = <0x40000>;
+		pmsg-size = <0x200000>;
+		ecc-size = <0>;
+		no-map;
+	};
+
+	linux,cma {
+		compatible = "shared-dma-pool";
+		alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
+		reusable;
+		alignment = <0x0 0x400000>;
+		size = <0x0 0x2000000>;
+		linux,cma-default;
+	};
+
+	adsp_region: adsp_region {
+		compatible = "shared-dma-pool";
+		alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
+		reusable;
+		alignment = <0x0 0x400000>;
+		size = <0x0 0xc00000>;
+	};
+
+	sdsp_region {
+		compatible = "shared-dma-pool";
+		alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
+		reusable;
+		alignment = <0x0 0x400000>;
+		size = <0x0 0x800000>;
+	};
+
+	cdsp_region: cdsp_region {
+		compatible = "shared-dma-pool";
+		alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
+		reusable;
+		alignment = <0x0 0x400000>;
+		size = <0x0 0x400000>;
+	};
+
+	qseecom_mem: qseecom_region {
+		compatible = "shared-dma-pool";
+		alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
+		reusable;
+		alignment = <0x0 0x400000>;
+		size = <0x0 0x1400000>;
+	};
+
+	qseecom_ta_mem: qseecom_ta_region {
+		compatible = "shared-dma-pool";
+		alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
+		reusable;
+		alignment = <0x0 0x400000>;
+		size = <0x0 0x1000000>;
+	};
+
+	user_contig_mem: user_contig_region {
+		compatible = "shared-dma-pool";
+		alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
+		reusable;
+		alignment = <0x0 0x400000>;
+		size = <0x0 0x1000000>;
+	};
+
+	mailbox_mem: mailbox_region {
+		compatible = "shared-dma-pool";
+		no-map;
+		alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
+		alignment = <0x0 0x400000>;
+		size = <0x0 0x20000>;
+	};
+	};
+
+	sm8250-ssc {
+		compatible = "oplus,sm8250-ssc";
+		oplus,project-id = <21615>;
+		vdd-supply = <&vreg_l10c_3p0>;
+		vddio-supply = <&vreg_l8c_1p8>;
+	};
+
+	oplus_fp_common {
+		compatible = "oplus,fp_common";
+		oplus,fp_gpio_num = <1>;
+		oplus,fp_gpio_0 = <&tlmm 9 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&rivena_fp_id_default>;
+
+		goodix_optical_G3S {
+			oplus,fp-id = <1>;
+			vendor-chip = <11>;
+			eng-menu = "-1,-1";
+			chip-name = "G_OPTICAL_G3S";
+		};
+
+		goodix_optical_G3S_backup {
+			oplus,fp-id = <0>;
+			vendor-chip = <11>;
+			eng-menu = "-1,-1";
+			chip-name = "G_OPTICAL_G3S";
+		};
+	};
+
+	panel_avdd_5p5: regulator-panel-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "rivena_panel_avdd_5p5";
+		regulator-min-microvolt = <5500000>;
+		regulator-max-microvolt = <5500000>;
+		regulator-enable-ramp-delay = <233>;
+		regulator-boot-on;
+	};
+};
+
+&mdss_dsi0 {
+	vdda-supply = <&vreg_l9a_1p2>;
+	refgen-supply = <&refgen>;
+	status = "okay";
+
+	display_panel: panel@0 {
+		compatible = "samsung,amb655x";
+		oplus,mdss-dsi-vendor-name = "SOFE03F";
+		oplus,mdss-dsi-manufacture = "samsung1024";
+		oplus,sdm-panel-name = "samsung amb655xl16 fhd cmd mode dsc panel";
+		oplus,sdm-bit-clk-rate = /bits/ 64 <1100000000>;
+		oplus,sdm-transfer-time-us = <12000>;
+		oplus,sdm-refresh-rates = <120 60>;
+		pxlw,soft-iris-enable;
+		oplus,control-display-dimming;
+		/*
+		 * Panel color calibration seeds, raw DCS stream (<len><bytes>...):
+		 * 0 = Adobe, 1 = sRGB, 2 = P3 (vivid), off = calibration disabled.
+		 */
+		oplus,seed-0-command = /bits/ 8 <
+			0x02 0x81 0x91
+			0x03 0xF0 0x5A 0x5A
+			0x02 0xB0 0x16
+			0x16 0xB1 0xE0 0x00 0x00 0x00 0xFF 0x00 0x00 0x00 0xFF 0x00 0xFF 0xFF 0xFF 0x00 0xFF 0xFF 0xFF 0x00 0xFF 0xFF 0xFF
+			0x02 0xB1 0x00
+			0x03 0xF0 0xA5 0xA5>;
+		oplus,seed-1-command = /bits/ 8 <
+			0x02 0x81 0x90
+			0x03 0xF0 0x5A 0x5A
+			0x02 0xB0 0x01
+			0x16 0xB1 0xB4 0x0D 0x04 0x36 0xDC 0x13 0x0B 0x00 0xBC 0x46 0xEA 0xD2 0xC8 0x10 0xC5 0xE5 0xEB 0x17 0xFF 0xFF 0xFF
+			0x02 0xB1 0x00
+			0x03 0xF0 0xA5 0xA5>;
+		oplus,seed-2-command = /bits/ 8 <
+			0x02 0x81 0x92
+			0x03 0xF0 0x5A 0x5A
+			0x02 0xB0 0x2B
+			0x16 0xB1 0xCA 0x05 0x00 0x0A 0xE1 0x00 0x0A 0x01 0xF8 0x1A 0xFA 0xDC 0xF0 0x07 0xE1 0xF5 0xFC 0x01 0xFF 0xFF 0xFF
+			0x02 0xB1 0x00
+			0x03 0xF0 0xA5 0xA5>;
+		oplus,seed-off-command = /bits/ 8 <
+			0x02 0x81 0x90
+			0x03 0xF0 0x5A 0x5A
+			0x02 0xB1 0x01
+			0x03 0xF0 0xA5 0xA5>;
+		reg = <0>;
+
+		vddio-supply = <&vreg_l14a_1p8>;
+		vdd-supply = <&vreg_l11c_3p3>;
+		avdd-supply = <&panel_avdd_5p5>;
+		reset-gpios = <&tlmm 75 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&rivena_panel_reset_pins &rivena_panel_vsync_pins>;
+		status = "okay";
+
+		port {
+			rivena_panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&rivena_panel_in>;
+	qcom,te-source = "mdp_vsync_p";
+};
+
+&i2c11 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	aw8697_haptic@5a {
+		compatible = "awinic,aw8697_haptic";
+		reg = <0x5a>;
+		reset-gpio = <&tlmm 72 GPIO_ACTIVE_HIGH>;
+		irq-gpio = <&tlmm 47 GPIO_ACTIVE_HIGH>;
+		qcom,device_id = <832>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&rivena_aw_irq_default>;
+		status = "okay";
+	};
+};
+
+&tlmm {
+	rivena_panel_reset_pins: rivena-panel-reset-state {
+		pins = "gpio75";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	rivena_panel_vsync_pins: rivena-panel-vsync-state {
+		pins = "gpio66";
+		function = "mdp_vsync";
+		drive-strength = <16>;
+		bias-pull-down;
+	};
+
+	rivena_fp_id_default: rivena-fp-id-state {
+		pins = "gpio9";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		input-enable;
+	};
+
+	rivena_aw_irq_default: rivena-aw-irq-default-state {
+		pins = "gpio47";
+		function = "gpio";
+		drive-strength = <2>;
+		input-enable;
+		bias-pull-up;
+	};
+};
+
+
+/* rivena 的 PM8008 为 camera rails、IRQ 与辅助电源提供接口。 */
+&i2c2 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	pm8008: pmic@8 {
+		compatible = "qcom,pm8008";
+		reg = <0x8>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <63 IRQ_TYPE_EDGE_RISING>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&rivena_pm8008_active &rivena_pm8008_interrupt>;
+
+		vdd-l1-l2-supply = <&vreg_s8c_1p3>;
+		vdd-l3-l4-supply = <&vreg_bob>;
+		vdd-l5-supply = <&vreg_s5a_1p9>;
+		vdd-l6-supply = <&vreg_bob>;
+		vdd-l7-supply = <&vreg_bob>;
+
+		regulators {
+			pm8008_l1: ldo1 {
+				regulator-name = "rivena_pm8008_l1";
+				regulator-min-microvolt = <1050000>;
+				regulator-max-microvolt = <1100000>;
+			};
+
+			pm8008_l2: ldo2 {
+				regulator-name = "rivena_pm8008_l2";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <1200000>;
+			};
+
+			pm8008_l3: ldo3 {
+				regulator-name = "rivena_pm8008_l3";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2900000>;
+			};
+
+			pm8008_l4: ldo4 {
+				regulator-name = "rivena_pm8008_l4";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <2900000>;
+			};
+
+			pm8008_l5: ldo5 {
+				regulator-name = "rivena_pm8008_l5";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
+
+			pm8008_l6: ldo6 {
+				regulator-name = "rivena_pm8008_l6";
+				regulator-min-microvolt = <1500000>;
+				regulator-max-microvolt = <2900000>;
+			};
+
+			pm8008_l7: ldo7 {
+				regulator-name = "rivena_pm8008_l7";
+				regulator-min-microvolt = <1500000>;
+				regulator-max-microvolt = <2900000>;
+			};
+		};
+	};
+};
+
+&tlmm {
+	rivena_pm8008_active: rivena-pm8008-active-state {
+		pins = "gpio112";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		output-high;
+	};
+
+	rivena_pm8008_interrupt: rivena-pm8008-interrupt-state {
+		pins = "gpio63";
+		function = "gpio";
+		bias-disable;
+		input-enable;
+	};
+};
+
+
+&i2c13 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	touchscreen@48 {
+		compatible = "sec,s6sy792";
+		reg = <0x48>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <39 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&tlmm 38 GPIO_ACTIVE_LOW>;
+		vdd-supply = <&vreg_l11c_3p3>;
+		vio-supply = <&vreg_l1c_1p8>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&rivena_ts_int_pins &rivena_ts_reset_pins>;
+		touchscreen-size-x = <8640>;
+		touchscreen-size-y = <19200>;
+		status = "okay";
+	};
+};
+
+&tlmm {
+	rivena_ts_int_pins: rivena-ts-int-state {
+		pins = "gpio39";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		input-enable;
+	};
+
+	rivena_ts_reset_pins: rivena-ts-reset-state {
+		pins = "gpio38";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+};
+
+#include "sm8250-oplus-21615-camera.dtsi"
+
+/* rivena 的 TFA98xx 左右声道顺序与公共默认值相反。 */
+&tfa98xx_34 {
+	tfa_channel = <1>;
+};
+
+&tfa98xx_35 {
+	tfa_channel = <0>;
+};
+
+&i2c16 {
+	rk826_fastcg@a {
+		compatible = "oplus,rk826-fastcg";
+		reg = <0x0a>;
+		qcom,vooc-low-temp = <0>;
+		qcom,oplus_batt_4400mv;
+		qcom,support_vooc_by_normal_charger_path;
+		qcom,supported_hiz_gnd_cable;
+		qcom,vooc_fw_update_newmethod;
+		qcom,vooc-high-temp = <430>;
+		qcom,vooc-low-soc = <1>;
+		qcom,vooc-high-soc = <90>;
+		qcom,vooc-fw-type = <4>;
+		qcom,vooc_reply_mcu_bits = <7>;
+		qcom,vooc_mcu_reset_delay = <5000>;
+		qcom,vooc_multistep_adjust_current_support;
+		qcom,vooc_multistep_initial_batt_temp = <1000>;
+		qcom,vooc_strategy_normal_current = <12>;
+		qcom,vooc_batt_over_high_temp = <440>;
+		qcom,vooc_strategy1_batt_high_temp0 = <400>;
+		qcom,vooc_strategy1_batt_high_temp1 = <420>;
+		qcom,vooc_strategy1_batt_high_temp2 = <430>;
+		qcom,vooc_strategy1_batt_low_temp2 = <420>;
+		qcom,vooc_strategy1_batt_low_temp1 = <410>;
+		qcom,vooc_strategy1_batt_low_temp0 = <390>;
+		qcom,vooc_strategy1_high_current0 = <9>;
+		qcom,vooc_strategy1_high_current1 = <7>;
+		qcom,vooc_strategy1_high_current2 = <5>;
+		qcom,vooc_strategy1_low_current2 = <7>;
+		qcom,vooc_strategy1_low_current1 = <9>;
+		qcom,vooc_strategy1_low_current0 = <12>;
+		qcom,vooc_current_lvl = <1000 1500 2000 2500 3000 3500 4000 4500
+					5000 5500 6000 6500 7000 7500 8000 8500
+					9000 9500 10000 10500 11000 11500 12000 12500>;
+		pinctrl-names = "switch1_act_switch2_act", "switch1_sleep_switch2_sleep",
+				"switch1_act_switch3_act", "switch1_sleep_switch3_sleep",
+				"switch1_act_switch2_sleep", "switch1_sleep_switch2_act",
+				"clock_active", "clock_sleep", "data_active", "data_sleep",
+				"reset_active", "reset_sleep", "vooc_asic_id_active",
+				"vooc_asic_id_sleep";
+		pinctrl-0 = <&charging_switch1_active>;
+		pinctrl-1 = <&charging_switch1_sleep>;
+		pinctrl-2 = <&charging_switch1_active>;
+		pinctrl-3 = <&charging_switch1_sleep>;
+		pinctrl-4 = <&charging_switch1_active>;
+		pinctrl-5 = <&charging_switch1_sleep>;
+		pinctrl-6 = <&charging_clock_active>;
+		pinctrl-7 = <&charging_clock_sleep>;
+		pinctrl-8 = <&charging_data_active>;
+		pinctrl-9 = <&charging_data_sleep>;
+		pinctrl-10 = <&charging_reset_active>;
+		pinctrl-11 = <&charging_reset_sleep>;
+		pinctrl-12 = <&vooc_asic_id_active>;
+		pinctrl-13 = <&vooc_asic_id_sleep>;
+		qcom,charging_switch1-gpio = <&tlmm 82 GPIO_ACTIVE_HIGH>;
+		qcom,charging_switch1_ctr1-gpio = <&tlmm 119 GPIO_ACTIVE_HIGH>;
+		qcom,charging_reset-gpio = <&tlmm 10 GPIO_ACTIVE_HIGH>;
+		qcom,charging_clock-gpio = <&tlmm 121 GPIO_ACTIVE_HIGH>;
+		qcom,charging_data-gpio = <&tlmm 122 GPIO_ACTIVE_HIGH>;
+		qcom,vooc_asic_id-gpio = <&tlmm 64 GPIO_ACTIVE_HIGH>;
+		status = "okay";
+	};
+};
+
+&tlmm {
+	charging_switch1_active: charging-switch1-active-state {
+		pins = "gpio82";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	charging_switch1_sleep: charging-switch1-sleep-state {
+		pins = "gpio82";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	charging_reset_active: charging-reset-active-state {
+		pins = "gpio10";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	charging_reset_sleep: charging-reset-sleep-state {
+		pins = "gpio10";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	charging_clock_active: charging-clock-active-state {
+		pins = "gpio121";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	charging_clock_sleep: charging-clock-sleep-state {
+		pins = "gpio121";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	charging_data_active: charging-data-active-state {
+		pins = "gpio122";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	charging_data_sleep: charging-data-sleep-state {
+		pins = "gpio122";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	vooc_asic_id_active: vooc-asic-id-active-state {
+		pins = "gpio64";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		input-enable;
+	};
+
+	vooc_asic_id_sleep: vooc-asic-id-sleep-state {
+		pins = "gpio64";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+		input-enable;
+	};
+};
