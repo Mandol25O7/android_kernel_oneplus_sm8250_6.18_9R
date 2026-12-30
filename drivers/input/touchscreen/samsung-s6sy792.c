@@ -34,9 +34,6 @@
 #include <linux/vmalloc.h>
 #include <linux/workqueue.h>
 
-#define S6SY792_FW_NAME "tp/21615/FW_S6SY792_SAMSUNG.bin"
-#define S6SY792_FW_NAME_FAE "tp/21615/FW_S6SY792_SAMSUNG_FAE.bin"
-
 #define S6SY792_READ_ONE_EVENT 0x60
 #define S6SY792_READ_ALL_EVENT 0x61
 #define S6SY792_CLEAR_EVENT_STACK 0x62
@@ -288,7 +285,7 @@ static ssize_t tp_##fname##_write(struct file *file, const char __user *ubuf, \
 	char kbuf[32]; \
 	u32 val = 0; \
 	u8 reg = (reg_expr); \
-	struct s6sy792 *ts = g_s6sy792; \
+	struct s6sy792 *ts = READ_ONCE(g_s6sy792); \
 	int ret; \
  \
 	if (count >= sizeof(kbuf)) \
@@ -338,7 +335,7 @@ static ssize_t tp_sensitive_level_write(struct file *file,
 					size_t count, loff_t *ppos)
 {
 	char kbuf[32];
-	struct s6sy792 *ts = g_s6sy792;
+	struct s6sy792 *ts = READ_ONCE(g_s6sy792);
 	u8 buf[4] = { 0, 0, 0, 0 };
 	u32 val = 0;
 	int ret;
@@ -407,7 +404,7 @@ static ssize_t tp_fp_enable_write(struct file *file,
 				  size_t count, loff_t *ppos)
 {
 	char kbuf[32];
-	struct s6sy792 *ts = g_s6sy792;
+	struct s6sy792 *ts = READ_ONCE(g_s6sy792);
 	u32 val = 0;
 
 	if (count >= sizeof(kbuf))
@@ -987,7 +984,7 @@ static int s6sy792_fw_update(struct s6sy792 *ts, const struct firmware *fw, bool
 static u32 s6sy792_project_id(void)
 {
 	struct device_node *root = of_find_node_by_path("/");
-	u32 proj = 21615;
+	u32 proj = 0;
 
 	if (root) {
 		if (of_property_read_u32(root, "oplus,project-id", &proj))
@@ -1013,6 +1010,10 @@ static void s6sy792_fw_work(struct work_struct *work)
 		ret = request_firmware_direct(&fw, dt_fw, &ts->client->dev);
 	} else {
 		proj = s6sy792_project_id();
+		if (!proj) {
+			dev_info(&ts->client->dev, "no firmware-name or project-id; skipping firmware check\n");
+			goto out;
+		}
 		scnprintf(fw_fae, sizeof(fw_fae), "tp/%u/FW_S6SY792_SAMSUNG_FAE.bin", proj);
 		scnprintf(fw_std, sizeof(fw_std), "tp/%u/FW_S6SY792_SAMSUNG.bin", proj);
 		ret = request_firmware_direct(&fw, fw_fae, &ts->client->dev);
@@ -1221,8 +1222,8 @@ static int s6sy792_probe(struct i2c_client *client)
 	if (ret)
 		return dev_err_probe(dev, ret, "touch IRQ\n");
 
+	WRITE_ONCE(g_s6sy792, ts);
 	s6sy792_tp_proc_init();
-	g_s6sy792 = ts;
 
 	/* Fire-and-forget firmware check; the IRQ already works while it runs. */
 	schedule_work(&ts->fw_work);
@@ -1235,14 +1236,27 @@ static int s6sy792_probe(struct i2c_client *client)
 static void s6sy792_remove(struct i2c_client *client)
 {
 	struct s6sy792 *ts = i2c_get_clientdata(client);
+	int i;
 
+	if (g_tp_proc_dir) {
+		proc_remove(g_tp_proc_dir);
+		g_tp_proc_dir = NULL;
+	}
+	if (READ_ONCE(g_s6sy792) == ts)
+		WRITE_ONCE(g_s6sy792, NULL);
 	mutex_lock(&ts->lock);
 	ts->stopping = true;
 	mutex_unlock(&ts->lock);
 	disable_irq(client->irq);
 	cancel_work_sync(&ts->fw_work);
 	cancel_work_sync(&ts->recover_work);
-	cancel_delayed_work_sync(&s6sy792_tb_release_work);
+	if (s6sy792_tb_ready) {
+		cancel_delayed_work_sync(&s6sy792_tb_release_work);
+		for (i = 0; i < ARRAY_SIZE(s6sy792_tb_req); i++)
+			if (freq_qos_request_active(&s6sy792_tb_req[i]))
+				freq_qos_remove_request(&s6sy792_tb_req[i]);
+		s6sy792_tb_ready = false;
+	}
 }
 
 static const struct of_device_id s6sy792_of_match[] = {
