@@ -86,6 +86,7 @@
 #include <linux/crc32.h>
 #include <linux/ctype.h>
 #include <linux/math64.h>
+#include <linux/of.h>
 #include <linux/slab.h>
 #include "check.h"
 #include "efi.h"
@@ -709,6 +710,9 @@ static const struct {
 static void oplus_normalize_partition_name(char *name, size_t size)
 {
 	unsigned int i;
+
+	if (!of_machine_is_compatible("qcom,sm8250"))
+		return;
 
 	for (i = 0; i < ARRAY_SIZE(oplus_partition_names); i++) {
 		const char *old_name = oplus_partition_names[i].old_name;
