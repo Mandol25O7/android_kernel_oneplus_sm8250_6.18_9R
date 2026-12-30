@@ -56,7 +56,6 @@ struct samsung_amb655x {
 	u16 last_bl;
 	const char *panel_version;
 	const char *panel_manufacture;
-	const char *panel_display_name;
 	struct amb655x_seed_stream seed_cmds[AMB655X_SEED_CMD_COUNT];
 	bool has_seed;
 	bool ctrl_display_dimming;
@@ -248,10 +247,12 @@ static int amb655x_ofp_set_seed(void *priv, u32 val)
 		    !READ_ONCE(ctx->need_display_on))
 			ret = samsung_amb655x_send_seed_locked(ctx);
 		mutex_unlock(&ctx->lock);
-		if (ret < 0)
+		if (ret < 0) {
 			dev_err(&ctx->dsi->dev,
 				"failed to apply color seed mode %d: %d\n",
 				mode, ret);
+			return ret;
+		}
 		return mode;
 	}
 
@@ -948,8 +949,6 @@ static int samsung_amb655x_probe(struct mipi_dsi_device *dsi)
 				&ctx->panel_version);
 	of_property_read_string(dev->of_node, "oplus,mdss-dsi-manufacture",
 				&ctx->panel_manufacture);
-	of_property_read_string(dev->of_node, "oplus,sdm-panel-name",
-				&ctx->panel_display_name);
 	ctx->ctrl_display_dimming = of_property_read_bool(dev->of_node,
 							  "oplus,control-display-dimming");
 	ret = samsung_amb655x_parse_seed(dev, ctx);

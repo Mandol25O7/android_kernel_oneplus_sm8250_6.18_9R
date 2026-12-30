@@ -46,7 +46,6 @@ struct samsung_s6e3hc3 {
 	u16 last_bl;
 	const char *panel_version;
 	const char *panel_manufacture;
-	const char *panel_display_name;
 };
 
 #define S6E3HC3_DEFAULT_BRIGHTNESS	400	/* Stock 20061 dtbo 0x190 */
@@ -989,8 +988,6 @@ static int samsung_s6e3hc3_probe(struct mipi_dsi_device *dsi)
 				&ctx->panel_version);
 	of_property_read_string(dev->of_node, "oplus,mdss-dsi-manufacture",
 				&ctx->panel_manufacture);
-	of_property_read_string(dev->of_node, "oplus,sdm-panel-name",
-				&ctx->panel_display_name);
 	oplus_display_set_panel_identity(ctx->panel_version, ctx->panel_manufacture);
 	mutex_init(&ctx->lock);
 	mipi_dsi_set_drvdata(dsi, ctx);
