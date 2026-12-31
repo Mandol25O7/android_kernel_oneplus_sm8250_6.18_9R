@@ -7,6 +7,11 @@ esac
 MODDIR="${0%/*}"
 LOGTAG="sm8250_618_dlkm"
 
+stop vendor.qrtr-ns 2>/dev/null || true
+if [ -x /data/adb/ksu/bin/resetprop ]; then
+  /data/adb/ksu/bin/resetprop -n persist.sys.disable_rescue true 2>/dev/null || true
+fi
+
 load_mod() {
   ko="$1"
   modname="$2"
