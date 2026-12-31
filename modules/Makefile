@@ -12,7 +12,7 @@ LLVM_FLAGS := ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
 	AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump \
 	READELF=llvm-readelf STRIP=llvm-strip
 
-.PHONY: all clean msm_vidc camera task_cpustats midas dft_olc dft_kernel_fb mm_kevent dft_feedback dfr_fdleak dfr_wq_record dfr_diag dfr_escape dfr_last_boot_reason dfr_ubt dfr_kp_freeze dfr_obs rpmh_statics sync_fence rpmh_sync_obs mm_memleak_detect mm_sigkill_diag mm_dump_tasks mm_obs mm_proactive_compact mm_kswapd_opt mm_misc mm_stat_obs mm_kshrink_slabd mm_pcppages_opt mm_async_reclaim mm_mglru_opt mm_uxmem_opt mm_dynamic_readahead mm_policy_opt mm_file_read_record secure_common storage_io_metrics storage_file_record storage_log storage_obs net_data_module net_dns_hook net_apps_monitor net_stats_calc net_base
+.PHONY: all clean msm_vidc camera task_cpustats midas dft_olc dft_kernel_fb mm_kevent dft_feedback dfr_fdleak dfr_wq_record dfr_diag dfr_escape dfr_last_boot_reason dfr_ubt dfr_kp_freeze dfr_obs rpmh_statics sync_fence rpmh_sync_obs mm_memleak_detect mm_sigkill_diag mm_dump_tasks mm_obs mm_proactive_compact mm_kswapd_opt mm_misc mm_stat_obs mm_kshrink_slabd mm_pcppages_opt mm_async_reclaim mm_mglru_opt mm_uxmem_opt mm_dynamic_readahead mm_policy_opt mm_file_read_record secure_common storage_io_metrics storage_file_record storage_log storage_obs net_data_module net_dns_hook net_apps_monitor net_stats_calc net_base wifi_wificapcenter wifi_routerboost wifi_coop
 
 define build_oplus_mod
 	@mkdir -p "$(OUT_MODS)"
@@ -72,6 +72,9 @@ ifeq ($(OPLUS_FEATURE_STORAGE_OBS),yes)
 endif
 ifeq ($(OPLUS_FEATURE_NET_BASE),yes)
 	$(MAKE) net_base
+endif
+ifeq ($(OPLUS_FEATURE_WIFI_COOP),yes)
+	$(MAKE) wifi_coop
 endif
 
 msm_vidc:
@@ -241,6 +244,14 @@ net_stats_calc:
 	$(call build_oplus_mod,net_stats_calc,oplus_network_stats_calc.ko)
 
 net_base: net_data_module net_dns_hook net_apps_monitor net_stats_calc
+
+wifi_wificapcenter:
+	$(call build_oplus_mod,wifi_wificapcenter,oplus_wificapcenter.ko)
+
+wifi_routerboost:
+	$(call build_oplus_mod,wifi_routerboost,oplus_connectivity_routerboost.ko)
+
+wifi_coop: wifi_wificapcenter wifi_routerboost
 
 clean:
 	@rm -rf "$(OUT_MODS)"
