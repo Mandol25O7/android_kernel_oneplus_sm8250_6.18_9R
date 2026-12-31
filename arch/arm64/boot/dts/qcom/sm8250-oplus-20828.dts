@@ -186,7 +186,7 @@
 
 	oplus_fp_common {
 		compatible = "oplus,fp_common";
-		oplus,default-chip-name = "G_OPTICAL_20828_G6_7";
+		oplus,default-chip-name = "G_OPTICAL_G6_7.0";
 		oplus,default-vendor-chip = <11>;
 		oplus,fp_gpio_num = <1>;
 		oplus,fp-id0-gpios = <&tlmm 77 GPIO_ACTIVE_HIGH>;
@@ -197,14 +197,14 @@
 			oplus,fp-id = <1>;
 			vendor-chip = <11>;
 			eng-menu = "-1,-1";
-			chip-name = "G_OPTICAL_20828_G6_7";
+			chip-name = "G_OPTICAL_G6_7.0";
 		};
 
 		goodix_optical_G6 {
 			oplus,fp-id = <0>;
 			vendor-chip = <11>;
 			eng-menu = "-1,-1";
-			chip-name = "G_OPTICAL_20828_G6_3";
+			chip-name = "G_OPTICAL_G6_3.0";
 		};
 	};
 
