@@ -230,6 +230,8 @@ static int s6e3hc3_ofp_post_first_frame(void *priv)
 	if (ctx->prepared && ctx->need_display_on) {
 		ctx->first_frame_done = true;
 		ret = samsung_s6e3hc3_send_display_on_locked(ctx);
+		if (!ret)
+			ret = 1;
 	}
 	mutex_unlock(&ctx->lock);
 	return ret;

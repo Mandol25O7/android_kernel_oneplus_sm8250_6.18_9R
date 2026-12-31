@@ -1208,15 +1208,19 @@ int oplus_display_post_first_frame(void)
 	if (!desc || !desc->post_first_frame)
 		return 0;
 
+	/*
+	 * Panel callbacks return > 0 only when they just transitioned from
+	 * standby to display-on, 0 on steady-state frames, and < 0 on error.
+	 */
 	ret = desc->post_first_frame(priv);
-	if (!ret) {
+	if (ret > 0) {
 		mutex_lock(&oplus_hbm_hw_lock);
 		if ((!desc->is_prepared || desc->is_prepared(priv)) &&
 		    !oplus_is_hbm_active())
 			oplus_display_reapply_seed_locked(desc, priv);
 		mutex_unlock(&oplus_hbm_hw_lock);
 	}
-	return ret;
+	return ret < 0 ? ret : 0;
 }
 EXPORT_SYMBOL_GPL(oplus_display_post_first_frame);
 

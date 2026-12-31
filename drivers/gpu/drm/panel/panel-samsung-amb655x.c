@@ -180,7 +180,7 @@ static int samsung_amb655x_send_seed_locked(struct samsung_amb655x *ctx)
 	if (!cmd->len)
 		return 0;
 
-	dev_info(&ctx->dsi->dev, "color seed mode %d\n", mode);
+	dev_dbg(&ctx->dsi->dev, "color seed mode %d\n", mode);
 	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 	p = cmd->data;
 	end = p + cmd->len;
@@ -304,8 +304,6 @@ static int samsung_amb655x_send_display_on_locked(struct samsung_amb655x *ctx)
 	if (!dsi_ctx.accum_err) {
 		WRITE_ONCE(ctx->need_display_on, false);
 		dev_info_once(&dsi->dev, "handoff: post_on display on, brightness=%u\n", br);
-		if (ctx->seed_mode >= 0)
-			samsung_amb655x_send_seed_locked(ctx);
 	}
 	return dsi_ctx.accum_err;
 }
@@ -322,6 +320,8 @@ static int amb655x_ofp_post_first_frame(void *priv)
 	if (ctx->prepared && ctx->need_display_on) {
 		ctx->first_frame_done = true;
 		ret = samsung_amb655x_send_display_on_locked(ctx);
+		if (!ret)
+			ret = 1;
 	}
 	mutex_unlock(&ctx->lock);
 	return ret;
