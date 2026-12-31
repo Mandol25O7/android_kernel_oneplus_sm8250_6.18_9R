@@ -14,7 +14,7 @@ LLVM_FLAGS := ARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang LD=ld.lld \
 	AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump \
 	READELF=llvm-readelf STRIP=llvm-strip
 
-.PHONY: all clean msm_vidc camera task_cpustats midas dft_olc dft_kernel_fb mm_kevent dft_feedback sensor_feedback dfr_fdleak dfr_wq_record dfr_diag dfr_escape dfr_last_boot_reason dfr_ubt dfr_kp_freeze dfr_obs dfr_keyevent_handler dfr_theia dfr_combkey_monitor dfr_shutdown_detect dfr_hung_task_enhance dfr_ext rpmh_statics sync_fence rpmh_sync_obs mm_memleak_detect mm_sigkill_diag mm_dump_tasks mm_obs mm_proactive_compact mm_kswapd_opt mm_misc mm_stat_obs mm_kshrink_slabd mm_pcppages_opt mm_async_reclaim mm_mglru_opt mm_uxmem_opt mm_dynamic_readahead mm_policy_opt mm_file_read_record secure_common storage_io_metrics storage_file_record storage_log storage_obs net_data_module net_dns_hook net_apps_monitor net_stats_calc net_base net_score net_game_first net_tuning net_ext wifi_wificapcenter wifi_routerboost wifi_coop wifi_sla
+.PHONY: all clean msm_vidc camera task_cpustats midas dft_olc dft_kernel_fb mm_kevent dft_feedback sensor_trace_err sensor_feedback dfr_fdleak dfr_wq_record dfr_diag dfr_escape dfr_last_boot_reason dfr_ubt dfr_kp_freeze dfr_obs dfr_keyevent_handler dfr_theia dfr_combkey_monitor dfr_shutdown_detect dfr_hung_task_enhance dfr_ext rpmh_statics sync_fence rpmh_sync_obs mm_memleak_detect mm_sigkill_diag mm_dump_tasks mm_obs mm_proactive_compact mm_kswapd_opt mm_misc mm_stat_obs mm_kshrink_slabd mm_pcppages_opt mm_async_reclaim mm_mglru_opt mm_uxmem_opt mm_dynamic_readahead mm_policy_opt mm_file_read_record secure_common storage_io_metrics storage_file_record storage_log storage_obs net_data_module net_dns_hook net_apps_monitor net_stats_calc net_base net_score net_game_first net_tuning net_ext wifi_wificapcenter wifi_routerboost wifi_coop wifi_sla locking_strategy
 
 define build_oplus_mod
 	@mkdir -p "$(OUT_MODS)"
@@ -90,6 +90,9 @@ endif
 ifeq ($(OPLUS_FEATURE_WIFI_SLA),yes)
 	$(MAKE) wifi_sla
 endif
+ifeq ($(OPLUS_FEATURE_LOCKING_STRATEGY),yes)
+	$(MAKE) locking_strategy
+endif
 
 msm_vidc:
 	@mkdir -p "$(OUT_MODS)"
@@ -157,7 +160,16 @@ mm_kevent:
 
 dft_feedback: dft_olc dft_kernel_fb mm_kevent
 
-sensor_feedback: dft_kernel_fb
+sensor_trace_err:
+	@mkdir -p "$(OUT_MODS)"
+	@rm -rf "$(OUT_MODS)/.build/sensor_trace_err"
+	@mkdir -p "$(OUT_MODS)/.build"
+	@cp -a "$(CURDIR)/oplus/sensor_trace_err" "$(OUT_MODS)/.build/sensor_trace_err"
+	$(MAKE) -C "$(KSRC)" O="$(KDIR)" M="$(OUT_MODS)/.build/sensor_trace_err" OPLUS_KSRC="$(KSRC)" $(LLVM_FLAGS) -j$(JOBS) modules
+	@cp -f "$(OUT_MODS)/.build/sensor_trace_err/oplus_trace_sensor_err.ko" "$(OUT_MODS)/oplus_trace_sensor_err.ko"
+	@echo "Built: $(OUT_MODS)/oplus_trace_sensor_err.ko"
+
+sensor_feedback: dft_kernel_fb sensor_trace_err
 	@mkdir -p "$(OUT_MODS)"
 	@rm -rf "$(OUT_MODS)/.build/sensor_feedback"
 	@mkdir -p "$(OUT_MODS)/.build"
@@ -330,6 +342,9 @@ wifi_coop: wifi_wificapcenter wifi_routerboost
 
 wifi_sla:
 	$(call build_oplus_mod,wifi_sla,oplus_connectivity_sla.ko)
+
+locking_strategy:
+	$(call build_oplus_mod,locking_strategy,oplus_locking_strategy.ko)
 
 clean:
 	@rm -rf "$(OUT_MODS)"
