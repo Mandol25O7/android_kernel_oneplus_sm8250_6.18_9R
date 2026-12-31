@@ -36,6 +36,18 @@
       "dtb_name": "qcom/sm8250-oplus-21615.dtb",
       "dts_ready": true,
       "bundle_device": "RMX3366"
+    },
+    "lemonades": {
+      "board_name": "lemonades",
+      "device_model": "LE2101",
+      "device_name": "OnePlus 9R",
+      "project_id": 20828,
+      "ab_slots": 1,
+      "partition": "kernel_log",
+      "panel_family": "amb655x",
+      "dtb_name": "qcom/sm8250-oplus-20828.dtb",
+      "dts_ready": true,
+      "bundle_device": "OnePlus9R"
     }
   },
   "family_projects": {

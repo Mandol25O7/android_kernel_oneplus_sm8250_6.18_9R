@@ -42,3 +42,5 @@ $(obj)/flask.h: $(obj)/genheaders FORCE
 
 hostprogs := genheaders
 HOST_EXTRACFLAGS += -I$(srctree)/security/selinux/include
+
+CFLAGS_ss/services.o += -Wno-missing-prototypes
