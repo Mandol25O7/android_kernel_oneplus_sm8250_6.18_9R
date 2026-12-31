@@ -11,6 +11,8 @@
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <linux/capability.h>
+#include <linux/cred.h>
+extern struct cred init_cred;
 #include <linux/device.h>
 #include <linux/kernel_read_file.h>
 #include <linux/module.h>
@@ -616,10 +618,15 @@ fw_get_filesystem_firmware(struct device *device, struct fw_priv *fw_priv,
 			file_size_ptr = &file_size;
 
 		/* load firmware files from the mount namespace of init */
-		rc = kernel_read_file_from_path_initns(path, fw_priv->offset,
-						       &buffer, msize,
-						       file_size_ptr,
-						       READING_FIRMWARE);
+		{
+			const struct cred *old_cred = override_creds(&init_cred);
+
+			rc = kernel_read_file_from_path_initns(path, fw_priv->offset,
+							       &buffer, msize,
+							       file_size_ptr,
+							       READING_FIRMWARE);
+			revert_creds(old_cred);
+		}
 		if (rc < 0) {
 			if (!(fw_priv->opt_flags & FW_OPT_NO_WARN)) {
 				if (rc != -ENOENT)

@@ -1357,7 +1357,7 @@ static void ath11k_pci_delayed_core_init(struct work_struct *work)
 		return;
 
 	ret = firmware_request_nowarn(&fw, ab_pci->amss_path, ab->dev);
-	if (ret == -ENOENT && time_before(jiffies, ab_pci->delayed_init_deadline)) {
+	if ((ret == -ENOENT || ret == -EACCES) && time_before(jiffies, ab_pci->delayed_init_deadline)) {
 		schedule_delayed_work(&ab_pci->delayed_init_work,
 				      msecs_to_jiffies(500));
 		return;
@@ -1585,7 +1585,7 @@ unsupported_wcn6855_soc:
 		int fw_ret;
 
 		fw_ret = firmware_request_nowarn(&fw, ab_pci->amss_path, ab->dev);
-		if (fw_ret == -ENOENT) {
+		if (fw_ret == -ENOENT || fw_ret == -EACCES) {
 			ath11k_info(ab, "deferring core init until %s is mounted\n",
 				    ab_pci->amss_path);
 			ab_pci->delayed_init_deadline =

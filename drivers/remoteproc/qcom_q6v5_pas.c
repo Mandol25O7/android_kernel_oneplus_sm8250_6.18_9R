@@ -698,7 +698,7 @@ static void qcom_pas_delayed_boot(struct work_struct *work)
 	/* Android mounts /vendor/firmware_mnt after early kernel probe. */
 	ret = firmware_request_nowarn(&fw, pas->rproc->firmware,
 				      &pas->rproc->dev);
-	if (ret == -ENOENT && time_before(jiffies, pas->delayed_boot_deadline)) {
+	if ((ret == -ENOENT || ret == -EACCES) && time_before(jiffies, pas->delayed_boot_deadline)) {
 		schedule_delayed_work(&pas->delayed_boot_work,
 				      msecs_to_jiffies(500));
 		return;
@@ -823,7 +823,7 @@ static int qcom_pas_probe(struct platform_device *pdev)
 		goto remove_ssr_sysmon;
 
 	if (desc->auto_boot && qcom_pas_needs_delayed_boot(pdev->dev.of_node)) {
-		pas->delayed_boot_deadline = jiffies + msecs_to_jiffies(35000);
+		pas->delayed_boot_deadline = jiffies + msecs_to_jiffies(45000);
 		schedule_delayed_work(&pas->delayed_boot_work,
 				      msecs_to_jiffies(1000));
 	}

@@ -21,8 +21,9 @@ def main():
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(args.out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for fname in ("module.prop", "post-fs-data.sh", "service.sh"):
-            zf.write(loader_dir / fname, arcname=fname)
+        for fname in ("module.prop", "post-fs-data.sh", "service.sh", "sepolicy.rule"):
+            if (loader_dir / fname).is_file():
+                zf.write(loader_dir / fname, arcname=fname)
         for mod in modules:
             ko = args.module_dir / mod
             if not ko.is_file():
