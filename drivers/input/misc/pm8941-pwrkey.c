@@ -4,11 +4,14 @@
  * Copyright (c) 2014, Sony Mobile Communications Inc.
  */
 
+#include <linux/atomic.h>
+#include <linux/bitops.h>
 #include <linux/delay.h>
 #include <linux/errno.h>
 #include <linux/input.h>
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
+#include <linux/kobject.h>
 #include <linux/ktime.h>
 #include <linux/log2.h>
 #include <linux/module.h>
@@ -17,6 +20,7 @@
 #include <linux/platform_device.h>
 #include <linux/reboot.h>
 #include <linux/regmap.h>
+#include <linux/sysfs.h>
 
 #define PON_REV2			0x01
 
@@ -54,6 +58,130 @@
 #define  PON_DBC_SHIFT_GEN1		6
 #define  PON_DBC_SHIFT_GEN2		14
 
+/* PON/POFF hardware reason registers (Gen1 vs Gen2) */
+#define PON_GEN1_PON_REASON1		0x08
+#define PON_GEN1_WARM_RESET_REASON1	0x0a
+#define PON_GEN1_POFF_REASON1		0x0c
+#define PON_GEN1_SOFT_RESET_REASON1	0x0e
+
+#define PON_GEN2_PON_REASON1		0xc0
+#define PON_GEN2_WARM_RESET_REASON1	0xc2
+#define PON_GEN2_POFF_REASON1		0xc5
+#define PON_GEN2_OFF_REASON		0xc7
+#define PON_GEN2_FAULT_REASON1		0xc8
+#define PON_GEN2_FAULT_REASON2		0xc9
+#define PON_GEN2_S3_RESET_REASON	0xca
+#define PON_GEN2_SOFT_RESET_REASON1	0xcb
+
+#define PON_GEN2_OFF_FROM_POFF		BIT(0)
+#define PON_GEN2_OFF_FROM_FAULT		BIT(1)
+#define PON_GEN2_OFF_FROM_S3_RESET	BIT(2)
+
+static const char * const pm8941_pon_reason_str[] = {
+	[0] = "Hard Reset",
+	[1] = "SMPL",
+	[2] = "RTC",
+	[3] = "DC_CHG",
+	[4] = "USB_CHG",
+	[5] = "PON1",
+	[6] = "CBLPWR_N",
+	[7] = "KPDPWR_N",
+};
+
+static const char * const pm8941_poff_reason_str[] = {
+	[0] = "SOFT",
+	[1] = "PS_HOLD",
+	[2] = "PMIC_WD",
+	[3] = "GP1",
+	[4] = "GP2",
+	[5] = "KPDPWR_AND_RESIN",
+	[6] = "RESIN_N",
+	[7] = "KPDPWR_N",
+};
+
+static const char * const pm8941_fault_reason_str[] = {
+	[0] = "GP_FAULT0",
+	[1] = "GP_FAULT1",
+	[2] = "GP_FAULT2",
+	[3] = "GP_FAULT3",
+	[4] = "MBG_FAULT",
+	[5] = "OVLO",
+	[6] = "UVLO",
+	[7] = "AVDD_RB",
+	[8] = "UNKNOWN",
+	[9] = "UNKNOWN",
+	[10] = "UNKNOWN",
+	[11] = "FAULT_N",
+	[12] = "PBS_WATCHDOG_TO",
+	[13] = "PBS_NACK",
+	[14] = "RESTART_PON",
+	[15] = "OTST3",
+};
+
+static const char * const pm8941_s3_reason_str[] = {
+	[0] = "UNKNOWN",
+	[1] = "UNKNOWN",
+	[2] = "UNKNOWN",
+	[3] = "UNKNOWN",
+	[4] = "FAULT_N",
+	[5] = "PBS_WATCHDOG_TO",
+	[6] = "PBS_NACK",
+	[7] = "KPDPWR_ANDOR_RESIN",
+};
+
+struct pm8941_pmic_info_state {
+	char pon_reason[128];
+	char poff_reason[160];
+	char ocp_status[64];
+	struct kobject *kobj;
+};
+
+static struct pm8941_pmic_info_state pm8941_pmic_info;
+static atomic_t pm8941_pmic_info_ready = ATOMIC_INIT(0);
+
+static ssize_t pon_reason_show(struct kobject *kobj,
+			       struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%s\n", pm8941_pmic_info.pon_reason);
+}
+
+static ssize_t poff_reason_show(struct kobject *kobj,
+				struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%s\n", pm8941_pmic_info.poff_reason);
+}
+
+static ssize_t ocp_status_show(struct kobject *kobj,
+			       struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%s\n", pm8941_pmic_info.ocp_status);
+}
+
+static struct kobj_attribute pmic_info_pon_attr = __ATTR_RO(pon_reason);
+static struct kobj_attribute pmic_info_poff_attr = __ATTR_RO(poff_reason);
+static struct kobj_attribute pmic_info_ocp_attr = __ATTR_RO(ocp_status);
+
+static struct attribute *pm8941_pmic_info_attrs[] = {
+	&pmic_info_pon_attr.attr,
+	&pmic_info_poff_attr.attr,
+	&pmic_info_ocp_attr.attr,
+	NULL,
+};
+
+static const struct attribute_group pm8941_pmic_info_group = {
+	.attrs = pm8941_pmic_info_attrs,
+};
+
+static const char *pm8941_decode_mask(unsigned int mask,
+				      const char * const *table, size_t len)
+{
+	int bit = ffs(mask) - 1;
+
+	if (bit < 0 || bit >= len)
+		return "UNKNOWN";
+	return table[bit];
+}
+
 struct pm8941_data {
 	unsigned int	pull_up_bit;
 	unsigned int	status_bit;
@@ -81,8 +209,109 @@ struct pm8941_pwrkey {
 	u32 sw_debounce_time_us;
 	ktime_t sw_debounce_end_time;
 	bool last_status;
+	bool owns_pmic_info;
 	const struct pm8941_data *data;
 };
+
+static void pm8941_pmic_info_init(struct pm8941_pwrkey *pwrkey)
+{
+	unsigned int pon_r1 = 0, warm_r1 = 0, poff_r1 = 0, off_r = 0;
+	unsigned int fault_r1 = 0, fault_r2 = 0, s3_r = 0, soft_r1 = 0;
+	const char *pon_name, *poff_name;
+	bool is_gen2;
+	int err;
+
+	if (pwrkey->subtype >= PON_SUBTYPE_GEN3_PBS)
+		return;
+
+	if (atomic_cmpxchg(&pm8941_pmic_info_ready, 0, 1) != 0)
+		return;
+
+	is_gen2 = pwrkey->subtype >= PON_SUBTYPE_GEN2_PRIMARY;
+	if (is_gen2) {
+		regmap_read(pwrkey->regmap,
+			    pwrkey->baseaddr + PON_GEN2_PON_REASON1, &pon_r1);
+		regmap_read(pwrkey->regmap,
+			    pwrkey->baseaddr + PON_GEN2_WARM_RESET_REASON1, &warm_r1);
+		regmap_read(pwrkey->regmap,
+			    pwrkey->baseaddr + PON_GEN2_POFF_REASON1, &poff_r1);
+		regmap_read(pwrkey->regmap,
+			    pwrkey->baseaddr + PON_GEN2_OFF_REASON, &off_r);
+		regmap_read(pwrkey->regmap,
+			    pwrkey->baseaddr + PON_GEN2_FAULT_REASON1, &fault_r1);
+		regmap_read(pwrkey->regmap,
+			    pwrkey->baseaddr + PON_GEN2_FAULT_REASON2, &fault_r2);
+		regmap_read(pwrkey->regmap,
+			    pwrkey->baseaddr + PON_GEN2_S3_RESET_REASON, &s3_r);
+		regmap_read(pwrkey->regmap,
+			    pwrkey->baseaddr + PON_GEN2_SOFT_RESET_REASON1, &soft_r1);
+	} else {
+		regmap_read(pwrkey->regmap,
+			    pwrkey->baseaddr + PON_GEN1_PON_REASON1, &pon_r1);
+		regmap_read(pwrkey->regmap,
+			    pwrkey->baseaddr + PON_GEN1_WARM_RESET_REASON1, &warm_r1);
+		regmap_read(pwrkey->regmap,
+			    pwrkey->baseaddr + PON_GEN1_POFF_REASON1, &poff_r1);
+		regmap_read(pwrkey->regmap,
+			    pwrkey->baseaddr + PON_GEN1_SOFT_RESET_REASON1, &soft_r1);
+	}
+
+	pon_name = pm8941_decode_mask(pon_r1, pm8941_pon_reason_str,
+				      ARRAY_SIZE(pm8941_pon_reason_str));
+	if (is_gen2 && (off_r & PON_GEN2_OFF_FROM_FAULT))
+		poff_name = pm8941_decode_mask(fault_r1 | (fault_r2 << 8),
+					       pm8941_fault_reason_str,
+					       ARRAY_SIZE(pm8941_fault_reason_str));
+	else if (is_gen2 && (off_r & PON_GEN2_OFF_FROM_S3_RESET))
+		poff_name = pm8941_decode_mask(s3_r, pm8941_s3_reason_str,
+					       ARRAY_SIZE(pm8941_s3_reason_str));
+	else
+		poff_name = pm8941_decode_mask(poff_r1, pm8941_poff_reason_str,
+					       ARRAY_SIZE(pm8941_poff_reason_str));
+
+	scnprintf(pm8941_pmic_info.pon_reason, sizeof(pm8941_pmic_info.pon_reason),
+		  "PON=%s(0x%02x) WARM=0x%02x", pon_name, pon_r1 & 0xff,
+		  warm_r1 & 0xff);
+	scnprintf(pm8941_pmic_info.poff_reason, sizeof(pm8941_pmic_info.poff_reason),
+		  "POFF=%s(poff=0x%02x off=0x%02x fault=0x%02x/0x%02x s3=0x%02x soft=0x%02x)",
+		  poff_name, poff_r1 & 0xff, off_r & 0xff,
+		  fault_r1 & 0xff, fault_r2 & 0xff, s3_r & 0xff, soft_r1 & 0xff);
+	scnprintf(pm8941_pmic_info.ocp_status, sizeof(pm8941_pmic_info.ocp_status),
+		  "fault=0x%02x/0x%02x", fault_r1 & 0xff, fault_r2 & 0xff);
+
+	dev_info(pwrkey->dev,
+		 "PMIC PON(subtype=0x%02x rev=0x%02x): %s | %s\n",
+		 pwrkey->subtype, pwrkey->revision,
+		 pm8941_pmic_info.pon_reason, pm8941_pmic_info.poff_reason);
+
+	pm8941_pmic_info.kobj = kobject_create_and_add("pmic_info", NULL);
+	if (!pm8941_pmic_info.kobj) {
+		atomic_set(&pm8941_pmic_info_ready, 0);
+		return;
+	}
+	err = sysfs_create_group(pm8941_pmic_info.kobj, &pm8941_pmic_info_group);
+	if (err) {
+		dev_warn(pwrkey->dev, "failed to create /sys/pmic_info: %d\n", err);
+		kobject_put(pm8941_pmic_info.kobj);
+		pm8941_pmic_info.kobj = NULL;
+		atomic_set(&pm8941_pmic_info_ready, 0);
+		return;
+	}
+	pwrkey->owns_pmic_info = true;
+}
+
+static void pm8941_pmic_info_exit(struct pm8941_pwrkey *pwrkey)
+{
+	if (!pwrkey->owns_pmic_info)
+		return;
+	if (pm8941_pmic_info.kobj) {
+		sysfs_remove_group(pm8941_pmic_info.kobj, &pm8941_pmic_info_group);
+		kobject_put(pm8941_pmic_info.kobj);
+		pm8941_pmic_info.kobj = NULL;
+	}
+	pwrkey->owns_pmic_info = false;
+	atomic_set(&pm8941_pmic_info_ready, 0);
+}
 
 static int pm8941_reboot_notify(struct notifier_block *nb,
 				unsigned long code, void *unused)
@@ -401,6 +630,8 @@ static int pm8941_pwrkey_probe(struct platform_device *pdev)
 				error);
 			return error;
 		}
+		if (pwrkey->data->status_bit == PON_KPDPWR_N_SET)
+			pm8941_pmic_info_init(pwrkey);
 	}
 
 	wakeup = pwrkey->data->wakeup_source_default ||
@@ -416,6 +647,7 @@ static void pm8941_pwrkey_remove(struct platform_device *pdev)
 {
 	struct pm8941_pwrkey *pwrkey = platform_get_drvdata(pdev);
 
+	pm8941_pmic_info_exit(pwrkey);
 	if (pwrkey->data->supports_ps_hold_poff_config)
 		unregister_reboot_notifier(&pwrkey->reboot_notifier);
 }
